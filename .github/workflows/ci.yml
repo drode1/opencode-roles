@@ -1,0 +1,51 @@
+name: Build opencode-roles
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: node:24-bookworm
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - name: Build and verify the package
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --offline --all-targets -- -D warnings
+          cargo clippy --locked --offline --target wasm32-unknown-unknown -- -D warnings
+          bash scripts/build.sh
+          cargo test --locked --offline
+          bun --no-env-file scripts/smoke.mjs
+      - name: Authorize Forgejo publication
+        if: github.server_url != 'https://github.com' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: false
+      - name: Publish the package branch
+        if: github.server_url != 'https://github.com' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: bash scripts/publish.sh

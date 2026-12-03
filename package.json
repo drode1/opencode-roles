@@ -1,0 +1,14 @@
+{
+  "name": "@eremezov/opencode-roles",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/server.js"
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "bash scripts/build.sh",
+    "test": "cargo test --locked --offline && bun --no-env-file scripts/smoke.mjs"
+  }
+}
