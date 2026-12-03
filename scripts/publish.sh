@@ -22,7 +22,14 @@ staging=$(mktemp -d)
 trap 'rmdir "$staging" 2>/dev/null || { rm -f "$staging/index"; rmdir "$staging"; }' EXIT
 export GIT_INDEX_FILE="$staging/index"
 git read-tree --empty
-for path in package.json README.md dist/server.js dist/roles.wasm; do
+manifest=$(node --input-type=module --eval '
+    import { readFileSync } from "node:fs";
+    const { scripts, ...pkg } = JSON.parse(readFileSync("package.json", "utf8"));
+    process.stdout.write(JSON.stringify(pkg, null, 2));
+')
+blob=$(git hash-object -w --stdin <<<"$manifest")
+git update-index --add --cacheinfo "100644,$blob,package.json"
+for path in README.md dist/server.js dist/roles.wasm; do
     blob=$(git hash-object -w -- "$path")
     git update-index --add --cacheinfo "100644,$blob,$path"
 done
