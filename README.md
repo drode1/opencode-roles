@@ -12,7 +12,8 @@
     {
       "package": "git+https://github.com/drode1/opencode-roles.git#opencode-dist",
       "options": {
-        "roles": { "default": ["openai/gpt-6.2-sol:high", "openai/gpt-6.1-terra:high"] },
+        "roles": { "review": ["openai/gpt-6.1-terra:high", "cursor/grok-4.7:high"] },
+        "agentRoles": { "code-review-agent": "review" },
         "fallback": true,
         "fallbackRevertPolicy": "cooldown-expiry"
       }
@@ -20,6 +21,8 @@
   ]
 }
 ```
+
+`agentRoles` связывает имя агента с ключом в `roles`. При первом запросе агента плагин выбирает первую доступную модель и применяет ту же цепочку при fallback. В `dotfiles` `opencode-sync` строит эту связь из `model: "@роль"` в Markdown агента. Ручная команда `/role` для такого агента не нужна.
 
 `fallbackRevertPolicy: "never"` оставляет резервную модель. Установленный пакет содержит JavaScript и WASM. Rust, Bun CLI и Docker для его запуска не нужны.
 

@@ -13,6 +13,7 @@ interface CatalogModel extends Model {
 }
 
 interface Session {
+  agent?: string
   model?: Model
   outcome?: string
   time: { busy?: number | Date; idle?: number | Date }
@@ -20,6 +21,7 @@ interface Session {
 
 interface Selection {
   role: string
+  agent?: string
   model?: string
   primary?: Model
   cooldowns?: Record<string, number>
@@ -47,10 +49,12 @@ type SessionEvent = {
 interface Context {
   options: {
     roles?: Record<string, readonly string[]>
+    agentRoles?: Record<string, string>
     fallback?: boolean
     fallbackRevertPolicy?: "cooldown-expiry" | "never"
   }
   location: { directory: string }
+  agent: { get(input: { agentID: string }): Promise<{ data: { model?: Model } }> }
   model: { list(): Promise<{ data: readonly CatalogModel[] }> }
   event: { subscribe(options: { types: typeof eventTypes; signal: AbortSignal }): AsyncIterable<SessionEvent> }
   storage: {
@@ -131,6 +135,10 @@ export default {
   async setup(ctx: Context) {
     const roles = new Map(Object.entries(ctx.options.roles ?? {}))
     if (!roles.size) throw new Error("opencode-roles: configure at least one role")
+    const agentRoles = new Map(Object.entries(ctx.options.agentRoles ?? {}))
+    for (const [agent, role] of agentRoles) {
+      if (!roles.has(role)) throw new Error(`opencode-roles: unknown role @${role} for agent ${agent}`)
+    }
     const select = await loadSelector()
     const active = new Map<string, Model>()
     const pending = new Map<string, Failed>()
@@ -161,18 +169,47 @@ export default {
       },
     }))
 
-    if (ctx.options.fallback === false) return
+    const fallback = ctx.options.fallback !== false
+    if (!fallback && !agentRoles.size) return
 
     await ctx.session.hook("prompt", async ({ sessionID }) => {
       const failure = pending.get(sessionID)
       pending.delete(sessionID)
       try {
         const bound = await ctx.storage.get(sessionID)
-        const revert = ctx.options.fallbackRevertPolicy !== "never" && bound?.primary
-        if (bound?.role === "off" || (!failure && !revert)) return
+        if (bound?.role === "off") return
+        const revert = fallback && ctx.options.fallbackRevertPolicy !== "never" ? bound?.primary : undefined
+        if (!agentRoles.size && !failure && !revert) return
 
         const session = await ctx.session.get({ sessionID })
-        if (!idle(session) || (bound && (!session.model || bound.model !== modelRef(session.model)))) return
+        if (!idle(session)) return
+        const currentModel = session.model && modelRef(session.model)
+        async function unchanged() {
+          const [latest, latestBound] = await Promise.all([ctx.session.get({ sessionID }), ctx.storage.get(sessionID)])
+          return idle(latest) && latest.time.idle?.valueOf() === session.time.idle?.valueOf()
+            && latest.agent === session.agent
+            && (latest.model && modelRef(latest.model)) === currentModel
+            && JSON.stringify(latestBound) === JSON.stringify(bound)
+        }
+
+        const agent = session.agent
+        const automaticRole = agent && agentRoles.get(agent)
+        const agentChanged = bound?.agent !== undefined && (bound.agent !== agent || bound.role !== automaticRole)
+        if (agent && automaticRole && (!bound || agentChanged)) {
+          if (currentModel !== undefined && currentModel !== bound?.model) {
+            // An explicitly chosen model wins over the model configured in the agent's frontmatter.
+            const configured = (await ctx.agent.get({ agentID: agent })).data.model
+            if (!configured || modelRef(configured) !== currentModel) return
+          }
+          const next = await select(ctx, roles.get(automaticRole)!, ["first"])
+          if (next && await unchanged()) await apply(sessionID, next, { role: automaticRole, agent })
+          return
+        }
+        if (agentChanged) {
+          if (await unchanged()) await ctx.storage.remove(sessionID)
+          return
+        }
+        if (!fallback || (!failure && !revert) || (bound && bound.model !== currentModel)) return
         const now = Date.now()
         const cooldowns = Object.fromEntries(Object.entries(bound?.cooldowns ?? {}).filter(([, until]) => until > now))
         const role = bound?.role ?? "default"
@@ -201,15 +238,17 @@ export default {
           cooldowns[`${failed.providerID}/${failed.id}`] = failure.failedAt + cooldownMs(failure)
         }
         if (!next) return
-        const [latest, latestBound] = await Promise.all([ctx.session.get({ sessionID }), ctx.storage.get(sessionID)])
-        if (!idle(latest) || latest.time.idle?.valueOf() !== session.time.idle?.valueOf()
-          || (latest.model && modelRef(latest.model)) !== (session.model && modelRef(session.model))
-          || JSON.stringify(latestBound) !== JSON.stringify(bound)) return
-        await apply(sessionID, next, { role, ...(primary ? { primary } : {}), cooldowns })
+        if (await unchanged()) {
+          await apply(sessionID, next, {
+            role, ...(bound?.agent ? { agent: bound.agent } : {}), ...(primary ? { primary } : {}), cooldowns,
+          })
+        }
       } catch (error) {
         console.warn("opencode-roles: fallback skipped", error instanceof Error ? error.message : error)
       }
     })
+
+    if (!fallback) return
 
     void (async () => {
       for await (const event of ctx.event.subscribe({ types: eventTypes, signal: controller.signal })) {
