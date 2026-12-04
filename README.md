@@ -32,4 +32,6 @@ bun run test
 
 Для локальной сборки нужен Rust с target `wasm32-unknown-unknown` или Docker. Статические проверки CI: `cargo fmt --check`, Clippy для native и WASM, Rust-тесты, сборка Bun и проверка выбора модели из собранного пакета.
 
+Workflow использует `actions/checkout` из каталога Forgejo. Rust и Bun устанавливаются в контейнере runner из официальных дистрибутивов. Сборке не нужны зеркала сторонних Actions.
+
 Forgejo читает workflow из `.github/workflows/ci.yml`. После успешной сборки `main` на `git.example.com` workflow публикует пакет в `opencode-dist` обычным push. Публикация не создаёт тегов и не перезаписывает историю ветки. Для неё Actions должен иметь право записи в репозиторий. При зеркалировании в GitHub передавай `main` и `opencode-dist`. Тот же workflow на GitHub проверит сборку, но не станет публиковать второй пакет.

@@ -25,14 +25,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: 1.100.1
-          targets: wasm32-unknown-unknown
-          components: clippy, rustfmt
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.5
+      - name: Set up Rust and Bun
+        run: |
+          installer="$RUNNER_TEMP/rustup-init"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://static.rust-lang.org/rustup/archive/1.28.2/x86_64-unknown-linux-gnu/rustup-init \
+            --output "$installer"
+          echo "20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c  $installer" | sha256sum --check
+          chmod +x "$installer"
+          "$installer" -y --no-modify-path --profile minimal --default-toolchain 1.100.1 \
+            --target wasm32-unknown-unknown --component clippy --component rustfmt
+          npm install --prefix "$RUNNER_TEMP/opencode-tools" --no-save --no-package-lock --ignore-scripts \
+            @oven/bun-linux-x64@1.4.5
+          mkdir -p "$RUNNER_TEMP/opencode-tools/bin"
+          ln -s "$RUNNER_TEMP/opencode-tools/node_modules/@oven/bun-linux-x64/bin/bun" "$RUNNER_TEMP/opencode-tools/bin/bun"
+          printf '%s\n' "$HOME/.cargo/bin" "$RUNNER_TEMP/opencode-tools/bin" >> "$GITHUB_PATH"
       - name: Build and verify the package
         run: |
           cargo fmt --check
