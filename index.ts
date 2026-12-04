@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises"
+import { setupCodexAccounts, type CodexRoutingContext } from "./codex-accounts.js"
 
 interface Model {
   providerID: string
@@ -46,12 +47,13 @@ type SessionEvent = {
   data: { sessionID: string; model?: Model; error?: { type: string; retryAfterMs?: number } }
 }
 
-interface Context {
+type Context = CodexRoutingContext & {
   options: {
     roles?: Record<string, readonly string[]>
     agentRoles?: Record<string, string>
     fallback?: boolean
     fallbackRevertPolicy?: "cooldown-expiry" | "never"
+    codexAccountOrder?: readonly string[]
   }
   location: { directory: string }
   agent: { get(input: { agentID: string }): Promise<{ data: { model?: Model } }> }
@@ -143,6 +145,8 @@ export default {
     const active = new Map<string, Model>()
     const pending = new Map<string, Failed>()
     const controller = new AbortController()
+    const accountOrder = ctx.options.codexAccountOrder
+    const forgetAccount = accountOrder?.length ? await setupCodexAccounts(ctx, accountOrder) : undefined
 
     async function apply(sessionID: string, model: Model, state: Omit<Selection, "model">) {
       await ctx.session.switchModel({ sessionID, model })
@@ -170,7 +174,7 @@ export default {
     }))
 
     const fallback = ctx.options.fallback !== false
-    if (!fallback && !agentRoles.size) return
+    if (!fallback && !agentRoles.size && !forgetAccount) return
 
     await ctx.session.hook("prompt", async ({ sessionID }) => {
       const failure = pending.get(sessionID)
@@ -248,11 +252,13 @@ export default {
       }
     })
 
-    if (!fallback) return
+    if (!fallback && !forgetAccount) return
 
     void (async () => {
       for await (const event of ctx.event.subscribe({ types: eventTypes, signal: controller.signal })) {
         const { sessionID, model, error } = event.data
+        if (event.type !== "session.step.started") forgetAccount?.(sessionID)
+        if (!fallback) continue
         if (event.type === "session.step.started") {
           if (model && event.location?.directory === ctx.location.directory) active.set(sessionID, model)
           continue
