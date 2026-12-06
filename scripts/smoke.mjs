@@ -66,29 +66,33 @@ assert.deepEqual(sessions.get("fresh").model, backup)
 assert.deepEqual(sessions.get("override").model, manual)
 console.log("Configured agents select the first available role model without overriding a manually selected model")
 
-const hooks = new Map()
 const accounts = ["first", "second", "third"].map((id) => ({
   id, label: `${id}@example.invalid`, type: "credential", method: "oauth",
 }))
-await plugin.setup({
-  options: {
-    fallback: false,
-    roles: { default: ["openai/model"] },
-    codexAccountOrder: ["first", "second", "third"],
-  },
-  command: { transform: () => {} },
-  storage: memoryStorage(),
-  rpc: { register: async () => rpcRegistration },
-  session: { hook: (name, callback) => { hooks.set(name, callback) } },
-  integration: {
-    get: async () => ({ data: { connections: accounts.toReversed() } }),
-    connection: { resolve: async ({ id }) => ({
-      type: "oauth", methodID: "chatgpt-browser", access: `fixture-${id}`,
-      expires: Date.now() + 60_000, metadata: { accountId: id },
-    }) },
-  },
-  event: { async *subscribe() {} },
-})
+async function setupAccounts(connections = accounts, tokenLifetime = () => 60_000) {
+  const hooks = new Map()
+  await plugin.setup({
+    options: {
+      fallback: false,
+      roles: { default: ["openai/model"] },
+      codexAccountOrder: ["first", "second", "third"],
+    },
+    command: { transform: () => {} },
+    storage: memoryStorage(),
+    rpc: { register: async () => rpcRegistration },
+    session: { hook: (name, callback) => { hooks.set(name, callback) } },
+    integration: {
+      get: async () => ({ data: { connections: connections.toReversed() } }),
+      connection: { resolve: async ({ id }) => ({
+        type: "oauth", methodID: "chatgpt-browser", access: `fixture-${id}`,
+        expires: Date.now() + tokenLifetime(id), metadata: { accountId: id },
+      }) },
+    },
+    event: { async *subscribe() {} },
+  })
+  return hooks
+}
+const hooks = await setupAccounts()
 
 const codex = { providerID: "openai", id: "model" }
 const base = { sessionID: "one", model: codex, kind: "primary" }
@@ -149,6 +153,172 @@ try {
   Date.now = realNow
 }
 console.log("Codex rotated HTTP and WebSocket accounts on observed quota errors, shared cooldowns, and confined credentials to Codex")
+
+// Move this regression test with Codex account fallback in task 6273c0c1c2ee.
+async function checkAccountModelFallback(transport, hasReserve) {
+  const tokenLifetimes = new Map()
+  const connections = hasReserve ? accounts : accounts.slice(0, 2)
+  const routing = await setupAccounts(connections, (id) => tokenLifetimes.get(id) ?? 60_000)
+  const selected = { providerID: "openai", id: "gpt-6.2-sol", variant: "high" }
+  const event = { sessionID: "model-retry", model: selected, kind: "primary" }
+  const unsupported = {
+    code: "model_not_found",
+    message: "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.",
+  }
+  const quota = { type: "provider.chatgpt-limit", status: 429, retryAfterMs: 1 }
+  const rejected = { type: "provider.error", status: 400, message: unsupported.message }
+  const retryNow = { retry: true, delay: 0 }
+  const stop = { retry: false }
+
+  async function send(requestEvent, account) {
+    const expectedModel = { ...requestEvent.model }
+    const parameters = { model: expectedModel.id, reasoning: { effort: expectedModel.variant }, input: "fixture", store: false }
+    const headers = { Authorization: "Bearer fixture-native", "X-Fixture": "keep" }
+    let input
+    let sentHeaders
+    if (transport === "http") {
+      const body = JSON.stringify(parameters)
+      const request = new Request("https://chatgpt.com/backend-api/codex/responses", { method: "POST", headers, body })
+      input = { ...requestEvent, request }
+      await routing.get("http.request")(input)
+      assert.equal(input.request.method, "POST")
+      assert.equal(await input.request.clone().text(), body)
+      sentHeaders = input.request.headers
+    } else {
+      const url = "wss://chatgpt.com/backend-api/codex/responses"
+      const frame = JSON.stringify({ type: "response.create", ...parameters })
+      input = { ...requestEvent, url, headers, frame }
+      await routing.get("experimental.ws.handshake")(input)
+      assert.equal(input.url, url)
+      assert.equal(input.frame, frame)
+      sentHeaders = new Headers(input.headers)
+    }
+    assert.deepEqual(input.model, expectedModel)
+    assert.equal(sentHeaders.get("authorization"), `Bearer fixture-${account}`)
+    assert.equal(sentHeaders.get("chatgpt-account-id"), account)
+    assert.equal(sentHeaders.get("x-fixture"), "keep")
+    return input
+  }
+
+  async function receive(input, status, error) {
+    if (transport === "http") {
+      const body = error ? { error } : { output: [] }
+      const response = Response.json(body, { status })
+      await routing.get("http.response")({ ...input, response })
+      assert.deepEqual(await response.json(), body)
+    } else {
+      const message = error ? { type: "response.failed", status, response: { error } } : { type: "response.completed" }
+      await routing.get("experimental.ws.receive")({ ...input, frame: JSON.stringify(message) })
+    }
+  }
+
+  async function retry(requestEvent, error, decision = stop) {
+    const input = { ...requestEvent, error, decision }
+    await routing.get("retry")(input)
+    return input.decision
+  }
+
+  let now = realNow()
+  try {
+    Date.now = () => now
+    if (transport === "http") {
+      const ordinary = { code: "invalid_request_error", message: "Invalid input." }
+      for (const reverse of [false, true]) {
+        const concurrent = { ...event, sessionID: `parallel-http-${reverse}` }
+        const first = await send(concurrent, "first")
+        const second = await send(concurrent, "first")
+        const replies = [[first, unsupported], [second, ordinary]]
+        if (reverse) replies.reverse()
+        for (const [request, error] of replies) await receive(request, 400, error)
+        assert.deepEqual(await retry(second, rejected), stop)
+        assert.deepEqual(await retry(first, rejected), stop)
+      }
+      const concurrent = { ...event, sessionID: "parallel-http-mixed-errors" }
+      const ordinaryRequest = await send(concurrent, "first")
+      const unsupportedRequest = await send(concurrent, "first")
+      await receive(ordinaryRequest, 400, ordinary)
+      await receive(unsupportedRequest, 400, unsupported)
+      assert.deepEqual(await retry(ordinaryRequest, { ...rejected, message: ordinary.message }), stop)
+
+      const identical = { ...event, sessionID: "parallel-http-identical-errors" }
+      const one = await send(identical, "first")
+      const two = await send(identical, "first")
+      await receive(two, 400, unsupported)
+      await receive(one, 400, unsupported)
+      assert.deepEqual(await retry(one, rejected), stop)
+      assert.deepEqual(await retry(two, rejected), stop)
+    }
+
+    const limited = { code: "usage_limit_reached" }
+    await receive(await send(event, "first"), 429, limited)
+    assert.deepEqual(await retry(event, quota), retryNow)
+    await receive(await send(event, "second"), 400, unsupported)
+    // The first account's cooldown expires during the chain. It must still be skipped.
+    now += 2
+    if (hasReserve) {
+      assert.deepEqual(await retry(event, rejected), retryNow)
+      await receive(await send(event, "third"), 200)
+      assert.deepEqual(await retry(event, rejected), stop)
+    } else {
+      assert.deepEqual(await retry(event, rejected, { retry: true, delay: 50 }), stop)
+    }
+    assert.deepEqual(event.model, { providerID: "openai", id: "gpt-6.2-sol", variant: "high" })
+
+    const other = { ...event, sessionID: "other-model", model: { ...selected, id: "another-model" } }
+    await receive(await send(other, "first"), 429, limited)
+    assert.deepEqual(await retry(other, quota), retryNow)
+    await receive(await send(other, "second"), 200)
+
+    const fresh = { ...event, sessionID: "unrelated-error" }
+    const nativeDecision = { retry: true, delay: 50 }
+    await receive(await send(fresh, "second"), 400, { ...unsupported, code: "invalid_request_error" })
+    assert.deepEqual(await retry(fresh, rejected), stop)
+    await receive(await send(fresh, "second"), 400, { ...unsupported, message: "The model does not exist." })
+    assert.deepEqual(await retry(fresh, rejected, nativeDecision), nativeDecision)
+
+    const fromCooldown = { ...event, sessionID: "first-already-on-cooldown" }
+    await receive(await send(fromCooldown, "second"), 400, unsupported)
+    // The first account was skipped before the first attempt and is now off cooldown.
+    now += 2
+    assert.deepEqual(await retry(fromCooldown, rejected), hasReserve ? retryNow : stop)
+    if (hasReserve) await receive(await send(fromCooldown, "third"), 200)
+
+    const pending = { ...event, sessionID: "pending-retry" }
+    await receive(await send(pending, "first"), 429, limited)
+    assert.deepEqual(await retry(pending, quota), retryNow)
+    const parallel = { ...event, sessionID: "parallel-quota" }
+    await receive(await send(parallel, "second"), 429, limited)
+    assert.deepEqual(await retry(parallel, quota), hasReserve ? retryNow : stop)
+    // The second account entered cooldown between retry approval and dispatch.
+    const noEligibleAccount = { message: "No eligible configured Codex accounts remain for gpt-6.2-sol" }
+    if (hasReserve) {
+      await receive(await send(pending, "third"), 200)
+    } else {
+      await assert.rejects(send(pending, "third"), noEligibleAccount)
+    }
+
+    now += 2
+    tokenLifetimes.set("second", 1)
+    const expiring = { ...event, sessionID: "expiring-retry-token" }
+    await receive(await send(expiring, "first"), 429, limited)
+    assert.deepEqual(await retry(expiring, quota), retryNow)
+    // The saved token expires after selection, as does the first account's cooldown.
+    now += 1
+    if (hasReserve) {
+      await receive(await send(expiring, "third"), 200)
+    } else {
+      await assert.rejects(send(expiring, "third"), noEligibleAccount)
+    }
+  } finally {
+    Date.now = realNow
+  }
+}
+
+for (const transport of ["http", "ws"]) {
+  await checkAccountModelFallback(transport, true)
+  await checkAccountModelFallback(transport, false)
+}
+console.log("Codex preserved the request while rotating past account-specific model errors and stopped at the end of the queue")
 
 const roleStorage = memoryStorage()
 const roleSession = { role: "review", model: "cursor/gpt#high" }

@@ -34,7 +34,7 @@ interface Hooks {
   retry: {
     sessionID: string
     model: Model
-    error: { type: string; status?: number; retryAfterMs?: number }
+    error: { type: string; message?: string; status?: number; retryAfterMs?: number }
     decision: { retry: false } | { retry: true; delay: number }
   }
 }
@@ -86,103 +86,200 @@ function blockKey(account: string, model: Model): string {
   return `${account}:${model.id.endsWith("-spark") ? "spark" : "chat"}`
 }
 
-function websocketLimit(frame: string): boolean {
+type Transport = "http" | "ws"
+type AccountFailure = "quota" | "model"
+
+interface ChosenAccount {
+  connection: string
+  authorization: string
+  account: string
+  position: number
+  expires: number
+}
+
+interface Attempt {
+  id: string
+  position: number
+  transport: Transport
+  failure?: AccountFailure
+}
+
+interface Route {
+  model: Model
+  tried: Set<string>
+  attempt?: Attempt
+  next?: ChosenAccount
+  overlapping: boolean
+}
+
+function unsupportedAccountModelMessage(message: unknown, model: Model): boolean {
+  return typeof message === "string"
+    && message.trim().replace(/\.$/, "") === `The '${model.id}' model is not supported when using Codex with a ChatGPT account`
+}
+
+function unsupportedAccountModel(error: { code?: unknown; message?: unknown } | undefined, model: Model): boolean {
+  return error?.code === "model_not_found" && unsupportedAccountModelMessage(error.message, model)
+}
+
+function websocketFailure(frame: string, model: Model): AccountFailure | undefined {
   try {
     const event = JSON.parse(frame)
-    if (event.type !== "error" && event.type !== "response.failed") return false
+    if (event.type !== "error" && event.type !== "response.failed") return
     const error = event.error ?? event.response?.error
-    return event.status === 429 || event.status_code === 429 || quotaCodes.has(error?.code) || quotaCodes.has(error?.type)
+    if (event.status === 429 || event.status_code === 429 || quotaCodes.has(error?.code) || quotaCodes.has(error?.type))
+      return "quota"
+    if (unsupportedAccountModel(error, model)) return "model"
   } catch {
-    return false
+    // Ignore frames that do not contain a JSON error.
   }
 }
 
 export async function setupCodexAccounts(ctx: CodexRoutingContext, order: readonly string[]) {
   const priority = [...new Set(order.map((label) => label.trim().toLowerCase()).filter(Boolean))]
   const blocks = new Map<string, number>()
-  const attempts = new Map<string, { model: Model; id: string; transport: "http" | "ws"; limited: boolean }>()
+  const routes = new Map<string, Route>()
+  const httpAttempts = new WeakMap<Request, Attempt>()
   const options = { providerID: "openai" }
 
-  async function choose(model: Model) {
+  async function choose(model: Model, tried: ReadonlySet<string>, start = 0): Promise<ChosenAccount | undefined> {
     const now = Date.now()
     for (const [key, until] of blocks) if (until <= now) blocks.delete(key)
     const integration = await ctx.integration.get({ integrationID: "openai" }).catch(() => undefined)
     const accounts = integration?.data.connections.filter((entry) =>
       entry.type === "credential" && entry.method === "oauth" && entry.status?.status !== "needs_auth") ?? []
 
-    for (const label of priority) {
+    for (let position = start; position < priority.length; position++) {
+      const label = priority[position]
       const exact = accounts.filter((entry) => entry.label.trim().toLowerCase() === label)
       const matches = exact.length ? exact : accounts.filter((entry) =>
         entry.label.trim().toLowerCase().startsWith(`${label}@`))
       // Do not guess when more than one workspace matches a label.
       if (matches.length !== 1) continue
       const account = matches[0]
+      if (tried.has(account.id)) continue
       const key = blockKey(account.id, model)
       if (blocks.has(key)) continue
       const credential = await ctx.integration.connection.resolve(account).catch(() => undefined)
       if (credential?.type !== "oauth" || !credential.access || !credential.expires || credential.expires <= Date.now()
         || (credential.methodID !== "chatgpt-browser" && credential.methodID !== "chatgpt-headless")) continue
       const id = accountID(credential)
-      if (id && !blocks.has(key)) return { connection: account.id, authorization: `Bearer ${credential.access}`, account: id }
+      if (id && !blocks.has(key))
+        return { connection: account.id, authorization: `Bearer ${credential.access}`, account: id, position, expires: credential.expires }
     }
   }
 
-  async function assign(event: RoutedRequest, transport: "http" | "ws") {
-    attempts.delete(event.sessionID)
-    const chosen = await choose(event.model)
-    if (chosen) attempts.set(event.sessionID, { model: event.model, id: chosen.connection, transport, limited: false })
-    return chosen
+  async function assign(event: RoutedRequest, transport: Transport, apply: (chosen: ChosenAccount, attempt: Attempt) => void) {
+    const previous = routes.get(event.sessionID)
+    const continuation = previous?.next && sameModel(previous.model, event.model) ? previous : undefined
+    const route: Route = {
+      model: { ...event.model },
+      tried: continuation?.tried ?? new Set(),
+      overlapping: !!previous?.overlapping || (!!previous && !continuation),
+    }
+    routes.set(event.sessionID, route)
+    let chosen = continuation?.next ?? await choose(route.model, route.tried)
+    // A selected credential can expire or enter cooldown before dispatch.
+    while (chosen) {
+      const now = Date.now()
+      const blockedUntil = blocks.get(blockKey(chosen.connection, route.model)) ?? 0
+      if (chosen.expires > now && blockedUntil <= now) break
+      chosen = await choose(route.model, route.tried, chosen.position + 1)
+    }
+    if (routes.get(event.sessionID) !== route) return
+    if (!chosen) {
+      routes.delete(event.sessionID)
+      if (continuation) throw new Error(`No eligible configured Codex accounts remain for ${route.model.id}`)
+      return
+    }
+    route.tried.add(chosen.connection)
+    const attempt: Attempt = { id: chosen.connection, position: chosen.position, transport }
+    route.attempt = attempt
+    apply(chosen, attempt)
   }
 
-  function observeLimit(event: RoutedRequest, transport: "http" | "ws") {
-    const attempt = attempts.get(event.sessionID)
-    if (attempt?.transport === transport && sameModel(attempt.model, event.model)) attempt.limited = true
+  function currentAttempt(event: RoutedRequest, transport: Transport) {
+    const route = routes.get(event.sessionID)
+    if (route?.attempt?.transport === transport && sameModel(route.model, event.model)) return route.attempt
   }
 
   await ctx.session.hook("http.request", async (event) => {
     if (!primary(event)) return
     if (!codexEndpoint(event.request.url, "https:")) {
-      attempts.delete(event.sessionID)
+      routes.delete(event.sessionID)
       return
     }
-    const chosen = await assign(event, "http")
-    if (!chosen) return
-    event.request.headers.set(headers[0], chosen.authorization)
-    event.request.headers.set(headers[1], chosen.account)
+    await assign(event, "http", (chosen, attempt) => {
+      event.request.headers.set(headers[0], chosen.authorization)
+      event.request.headers.set(headers[1], chosen.account)
+      httpAttempts.set(event.request, attempt)
+    })
   }, options)
-  await ctx.session.hook("http.response", (event) => {
-    if (primary(event) && event.response.status === 429 && codexEndpoint(event.request.url, "https:"))
-      observeLimit(event, "http")
+  await ctx.session.hook("http.response", async (event) => {
+    if (!primary(event) || !codexEndpoint(event.request.url, "https:")) return
+    const attempt = httpAttempts.get(event.request)
+    httpAttempts.delete(event.request)
+    if (!attempt || attempt !== currentAttempt(event, "http")) return
+    const { status } = event.response
+    if (status === 429) {
+      attempt.failure = "quota"
+      return
+    }
+    if (status < 400) {
+      if (!routes.get(event.sessionID)?.overlapping) routes.delete(event.sessionID)
+      return
+    }
+    if (status >= 500) return
+    try {
+      const body = await event.response.clone().json()
+      if (attempt === currentAttempt(event, "http") && attempt.failure !== "quota"
+        && unsupportedAccountModel(body?.error ?? body, event.model)) attempt.failure = "model"
+    } catch {
+      // Leave unreadable error responses to OpenCode.
+    }
   }, options)
   await ctx.session.hook("experimental.ws.handshake", async (event) => {
     if (!primary(event)) return
     if (!codexEndpoint(event.url, "wss:")) {
-      attempts.delete(event.sessionID)
+      routes.delete(event.sessionID)
       return
     }
-    const chosen = await assign(event, "ws")
-    if (!chosen) return
-    for (const name of Object.keys(event.headers)) {
-      if (headers.some((header) => header === name.toLowerCase())) delete event.headers[name]
-    }
-    event.headers[headers[0]] = chosen.authorization
-    event.headers[headers[1]] = chosen.account
+    await assign(event, "ws", (chosen) => {
+      for (const name of Object.keys(event.headers)) {
+        if (headers.some((header) => header === name.toLowerCase())) delete event.headers[name]
+      }
+      event.headers[headers[0]] = chosen.authorization
+      event.headers[headers[1]] = chosen.account
+    })
   }, options)
   await ctx.session.hook("experimental.ws.receive", (event) => {
-    if (primary(event) && websocketLimit(event.frame)) observeLimit(event, "ws")
+    if (!primary(event)) return
+    const attempt = currentAttempt(event, "ws")
+    if (!attempt || attempt.failure === "quota") return
+    const failure = websocketFailure(event.frame, event.model)
+    if (failure) attempt.failure = failure
   }, options)
   await ctx.session.hook("retry", async (event) => {
-    const attempt = attempts.get(event.sessionID)
-    if (!attempt?.limited || !sameModel(attempt.model, event.model)) return
-    const quota = quotaErrors.has(event.error.type)
-    if (!quota && event.error.type !== "provider.rate-limit" && event.error.status !== 429) return
-    attempts.delete(event.sessionID)
-    const after = event.error.retryAfterMs
-    const duration = after && Number.isFinite(after) && after > 0 ? after : quota ? 30 * 60_000 : 30_000
-    const key = blockKey(attempt.id, event.model)
-    blocks.set(key, Math.max(blocks.get(key) ?? 0, Date.now() + duration))
-    event.decision = await choose(event.model) ? { retry: true, delay: 0 } : { retry: false }
+    const route = routes.get(event.sessionID)
+    const attempt = route?.attempt
+    if (!route || !attempt?.failure || !sameModel(route.model, event.model)) return
+    // The retry event has no request ID. Two failures of the same kind can look identical.
+    if (attempt.failure === "model" && (route.overlapping || !unsupportedAccountModelMessage(event.error.message, event.model))) return
+    if (attempt.failure === "quota") {
+      const quota = quotaErrors.has(event.error.type)
+      if (!quota && event.error.type !== "provider.rate-limit" && event.error.status !== 429) return
+      const after = event.error.retryAfterMs
+      const duration = after && Number.isFinite(after) && after > 0 ? after : quota ? 30 * 60_000 : 30_000
+      const key = blockKey(attempt.id, event.model)
+      blocks.set(key, Math.max(blocks.get(key) ?? 0, Date.now() + duration))
+    }
+    route.attempt = undefined
+    // Keep the selection for the next request so the retry cannot fall through to native credentials.
+    const next = await choose(route.model, route.tried, attempt.position + 1)
+    if (routes.get(event.sessionID) !== route) return
+    if (next) route.next = next
+    else routes.delete(event.sessionID)
+    event.decision = next ? { retry: true, delay: 0 } : { retry: false }
   }, options)
 
-  return (sessionID: string) => { attempts.delete(sessionID) }
+  return (sessionID: string) => { routes.delete(sessionID) }
 }
