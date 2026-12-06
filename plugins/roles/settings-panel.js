@@ -29,7 +29,7 @@ function createDraft(ctx, original) {
     parseConfig(text)
     return text
   }
-  return { original, roles, agents, editRole, serialize, error: "" }
+  return { original, roles, agents, editRole, serialize, hasSavedLists: config.roles.some(role => role.models !== undefined), error: "" }
 }
 
 /** @param {WindowContext} ctx @param {UiLibrary} ui @param {StoreValue<string>} config */
@@ -71,6 +71,14 @@ function registerPanel(ctx, ui, config) {
     }
     const current = draft
     const { roles, agents } = current
+    /** @param {() => string} serialize */
+    function persist(serialize) {
+      try {
+        if (config.Get() !== current.original) throw new Error("Настройки изменились. Нажмите «Отменить», чтобы перечитать их.")
+        config.Set(serialize())
+        drafts.delete(sessionId)
+      } catch (error) { current.error = String(error) }
+    }
     return ui.col({ scrollY: true, gap: 8, pad: 8 }, [
       ui.text("Настройки Roles"),
       ...roles.map((role, index) => ui.col({ gap: 4 }, [
@@ -95,13 +103,12 @@ function registerPanel(ctx, ui, config) {
       ])),
       button("Добавить роль", () => roles.push(current.editRole({ name: "", fallback: [""] }))),
       current.error && ui.text(current.error, { role: "alert" }),
-      ui.row({}, [button("Сохранить", () => {
-        try {
-          if (config.Get() !== current.original) throw new Error("Настройки изменились. Нажмите «Отменить», чтобы перечитать их.")
-          config.Set(current.serialize())
-          drafts.delete(sessionId)
-        } catch (error) { current.error = String(error) }
-      }), button("Отменить", () => drafts.delete(sessionId))]),
+      current.hasSavedLists && button("Сбросить все ручные списки", () => persist(() => {
+        const saved = parseConfig(current.original)
+        for (const role of saved.roles) delete role.models
+        return JSON.stringify(saved)
+      })),
+      ui.row({}, [button("Сохранить", () => persist(current.serialize)), button("Отменить", () => drafts.delete(sessionId))]),
     ])
   }
 

@@ -89,3 +89,28 @@ test("empty manual list is explicitly identified and survives role reordering an
   assert.deepEqual(store.read(), { roles: [initial.roles[1], initial.roles[0]], agentRoles: { reviewer: "fix" } })
   assert.ok(reopened.nodes().includes("Ручной список пуст"))
 })
+
+test("reset removes only saved manual lists, including empty overrides", () => {
+  const store = fixture()
+  const view = store.window()
+  const reset = "Сбросить все ручные списки"
+  view.press("Задать ручной список")
+  view.fields("Ручной список")[0].SetText("z/manual")
+  view.press("Сохранить")
+  const stale = store.window()
+  assert.ok(stale.nodes().some(node => node?.text === reset))
+  view.fields("Имя роли")[0].SetText("unsaved")
+  view.press(reset)
+  view.close()
+  const reopened = store.window()
+  assert.equal(reopened.nodes().filter(node => node === "Ручной список наследует fallback").length, 2)
+  assert.ok(!reopened.nodes().some(node => node?.text === reset))
+  assert.deepEqual(store.read(), {
+    roles: [initial.roles[0], { name: "fix", fallback: ["c/m"] }], agentRoles: initial.agentRoles,
+  })
+  reopened.fields("Fallback")[0].SetText("new/model")
+  reopened.press("Сохранить")
+  stale.press(reset)
+  assert.ok(stale.nodes().some(node => typeof node === "string" && node.includes("Настройки изменились")))
+  assert.equal(store.read().roles[0].fallback[0], "new/model")
+})
