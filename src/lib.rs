@@ -13,7 +13,7 @@ impl<'a> Model<'a> {
         let (id, variant) = id
             .split_once(separator)
             .map_or((id, None), |(id, variant)| (id, Some(variant)));
-        if provider.is_empty() || id.is_empty() || id.contains('@') {
+        if provider.is_empty() || id.is_empty() || (separator == ':' && id.contains('@')) {
             return None;
         }
         Some(Self {
@@ -70,9 +70,18 @@ fn select<'a>(
     input: &'a str,
     current: Option<Model<'a>>,
     blocked: &[Model<'_>],
+    catalog_ids: bool,
 ) -> Option<Model<'a>> {
     let (chain, catalog) = input.split_once("\n\n")?;
-    let models = || chain.lines().filter_map(|line| Model::parse(line, ':'));
+    let models = || {
+        chain.lines().filter_map(|line| {
+            if catalog_ids && line.contains('#') {
+                Model::parse(line.strip_suffix('#').unwrap_or(line), '#')
+            } else {
+                Model::parse(line, ':')
+            }
+        })
+    };
     let start = if let Some(current) = current {
         let exact = models().position(|candidate| candidate.resolve(catalog) == Some(current));
         exact.or_else(|| models().position(|candidate| candidate.same_id(current)))? + 1
@@ -92,7 +101,7 @@ fn choose<'a>(args: &'a str, input: &'a str) -> Result<Option<Model<'a>>, ()> {
     let mut args = args.lines();
     let mode = args.next();
     let current = match mode {
-        Some("first") => None,
+        Some("first" | "first-catalog") => None,
         Some("next" | "next-default") => {
             let current = Model::parse(args.next().ok_or(())?, '#').ok_or(())?;
             if !args.next().is_some_and(can_fallback) {
@@ -113,7 +122,12 @@ fn choose<'a>(args: &'a str, input: &'a str) -> Result<Option<Model<'a>>, ()> {
         return Ok(None);
     }
     let blocked: Vec<_> = args.filter_map(|value| Model::parse(value, '#')).collect();
-    Ok(select(input, current, &blocked))
+    Ok(select(
+        input,
+        current,
+        &blocked,
+        mode == Some("first-catalog"),
+    ))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -176,31 +190,69 @@ mod tests {
     const CHAIN: &str = "openai-codex/sol:high\ncursor/grok:high\nopenai-codex/luna:xhigh\nopencode-go/flash:max\n\nopenai\tsol\thigh\nopenai\tluna\txhigh\nopencode-go\tflash\tmax";
 
     #[test]
+    fn selects_a_literal_colon_in_a_catalog_model_id() {
+        let input =
+            "openrouter/org/model:free\n\nopenrouter\torg/model\tfree\nopenrouter\torg/model:free";
+        let explicit =
+            "openrouter/org/model:free#\n\nopenrouter\torg/model\tfree\nopenrouter\torg/model:free";
+        assert_eq!(
+            choose("first-catalog", explicit),
+            Ok(Model::parse("openrouter/org/model:free", '#'))
+        );
+        assert_eq!(
+            choose("first-catalog", input),
+            Ok(Model::parse("openrouter/org/model#free", '#'))
+        );
+        assert_eq!(
+            choose("first", input),
+            Ok(Model::parse("openrouter/org/model#free", '#'))
+        );
+    }
+
+    #[test]
+    fn selects_an_explicit_catalog_model_id_containing_an_at_sign() {
+        let input = "other/model@release#\n\nother\tmodel@release";
+        assert!(choose("first-catalog", input)
+            .unwrap()
+            .is_some_and(|model| model.id == "model@release"));
+        let legacy = "other/model@release\n\nother\tmodel@release";
+        assert_eq!(choose("first", legacy), Ok(None));
+    }
+
+    #[test]
     fn next_skips_unavailable_without_wrapping() {
         assert_eq!(
-            select(CHAIN, None, &[]),
+            select(CHAIN, None, &[], false),
             Model::parse("openai/sol#high", '#')
         );
         assert_eq!(
-            select(CHAIN, Model::parse("openai/sol", '#'), &[]),
+            select(CHAIN, Model::parse("openai/sol", '#'), &[], false),
             Model::parse("openai/luna#xhigh", '#')
         );
         assert_eq!(
-            select(CHAIN, Model::parse("opencode-go/flash#max", '#'), &[]),
+            select(
+                CHAIN,
+                Model::parse("opencode-go/flash#max", '#'),
+                &[],
+                false
+            ),
             None
         );
-        assert_eq!(select(CHAIN, Model::parse("openai/manual", '#'), &[]), None);
+        assert_eq!(
+            select(CHAIN, Model::parse("openai/manual", '#'), &[], false),
+            None
+        );
     }
 
     #[test]
     fn uses_exact_variant_from_catalog() {
         let input = "cursor/grok:max\ncursor/grok:high\ncursor/other:off\n\ncursor\tgrok\tHigh\tHigh 500k\ncursor\tother\tNo Thinking";
         assert_eq!(
-            select(input, None, &[]),
+            select(input, None, &[], false),
             Model::parse("cursor/grok#High", '#')
         );
         assert_eq!(
-            select(input, Model::parse("cursor/grok#High", '#'), &[]),
+            select(input, Model::parse("cursor/grok#High", '#'), &[], false),
             Model::parse("cursor/other#No Thinking", '#')
         );
     }
@@ -209,7 +261,7 @@ mod tests {
     fn cooldown_blocks_all_efforts_of_a_model() {
         let blocked = [Model::parse("openai/luna#low", '#').unwrap()];
         assert_eq!(
-            select(CHAIN, Model::parse("openai/sol#high", '#'), &blocked),
+            select(CHAIN, Model::parse("openai/sol#high", '#'), &blocked, false),
             Model::parse("opencode-go/flash#max", '#'),
         );
     }

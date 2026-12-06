@@ -40,6 +40,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/opencode-tools/bin"
           ln -s "$RUNNER_TEMP/opencode-tools/node_modules/@oven/bun-linux-x64/bin/bun" "$RUNNER_TEMP/opencode-tools/bin/bun"
           printf '%s\n' "$HOME/.cargo/bin" "$RUNNER_TEMP/opencode-tools/bin" >> "$GITHUB_PATH"
+      - name: Install GUI build dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Build and verify the package
         run: |
           cargo fmt --check
@@ -47,6 +49,7 @@ jobs:
           cargo clippy --locked --offline --target wasm32-unknown-unknown -- -D warnings
           bash scripts/build.sh
           cargo test --locked --offline
+          bun test test
           bun --no-env-file scripts/smoke.mjs
       - name: Authorize Forgejo publication
         if: github.server_url != 'https://github.com' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

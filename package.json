@@ -4,11 +4,20 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./dist/server.js"
+    ".": "./dist/server.js",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
   },
   "files": ["dist"],
   "scripts": {
     "build": "bash scripts/build.sh",
-    "test": "cargo test --locked --offline && bun --no-env-file scripts/smoke.mjs"
+    "build:gui": "vite build",
+    "test": "cargo test --locked --offline && bun test test && bun --no-env-file scripts/smoke.mjs"
+  },
+  "devDependencies": {
+    "@opencode/client": "2.4.5",
+    "@opencode/plugin": "2.4.5",
+    "solid-js": "1.9.20",
+    "vite": "7.3.7",
+    "vite-plugin-solid": "2.11.17"
   }
 }

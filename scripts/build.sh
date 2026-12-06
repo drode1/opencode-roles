@@ -12,5 +12,7 @@ else
         rust:1.100.1-bookworm bash -ec 'rustup target add wasm32-unknown-unknown && cargo build --release --target wasm32-unknown-unknown --locked --offline'
 fi
 
-bun --no-env-file build index.ts --target=bun --format=esm --outfile=dist/server.js
+bun --no-env-file build index.ts --target=bun --format=esm --outfile=dist/server.js \
+    --external @opencode/plugin --external @opencode/plugin/rpc
+bun run build:gui
 cp "target/$target/release/opencode_roles.wasm" dist/roles.wasm

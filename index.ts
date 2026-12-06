@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises"
 import { setupCodexAccounts, type CodexRoutingContext } from "./codex-accounts.js"
+import { RoleSettings, RoleSettingsError, catalogKey, parseModel } from "./role-settings.js"
+import { RoleSettingsRpc } from "./rpc.js"
 
 interface Model {
   providerID: string
@@ -8,6 +10,7 @@ interface Model {
 }
 
 interface CatalogModel extends Model {
+  name?: string
   enabled: boolean
   status: string
   variants: ReadonlyArray<{ id: string }>
@@ -35,6 +38,15 @@ interface Failed {
   retryAfterMs?: number
 }
 
+type SelectionErrorCode = "unknown_role" | "invalid_model" | "session_busy" | "no_model"
+
+class SelectionError extends Error {
+  constructor(readonly code: SelectionErrorCode, message: string) {
+    super(message)
+    this.name = "SelectionError"
+  }
+}
+
 const eventTypes = [
   "session.step.started", "session.execution.failed", "session.execution.started",
   "session.execution.succeeded", "session.execution.interrupted", "session.deleted", "session.moved",
@@ -59,9 +71,18 @@ type Context = CodexRoutingContext & {
   agent: { get(input: { agentID: string }): Promise<{ data: { model?: Model } }> }
   model: { list(): Promise<{ data: readonly CatalogModel[] }> }
   event: { subscribe(options: { types: typeof eventTypes; signal: AbortSignal }): AsyncIterable<SessionEvent> }
+  rpc: {
+    register(
+      contract: unknown,
+      handlers: Record<string, (
+        input: unknown,
+        context: { signal: AbortSignal; error(type: string, message: string, data: { message: string }): unknown },
+      ) => Promise<unknown>>,
+    ): Promise<{ events: { emit(name: "selectionChanged", data: { sessionID: string }): Promise<void> } }>
+  }
   storage: {
-    get(key: string): Promise<Selection | undefined>
-    set(key: string, value: Selection): Promise<void>
+    get(key: string): Promise<unknown>
+    set(key: string, value: unknown): Promise<void>
     remove(key: string): Promise<void>
   }
   session: {
@@ -103,6 +124,11 @@ function idle(session: Session): boolean {
   return session.time.busy === undefined || Number(session.time.busy) <= Number(session.time.idle)
 }
 
+function sessionModelReference(model?: string) {
+  if (!model) return
+  return parseModel(model.includes("#") ? model : `${model}#`)?.reference
+}
+
 async function loadSelector() {
   const bytes = await readFile(new URL("./roles.wasm", import.meta.url))
   const { instance } = await WebAssembly.instantiate(bytes)
@@ -135,11 +161,12 @@ async function loadSelector() {
 export default {
   id: "local.opencode-roles",
   async setup(ctx: Context) {
-    const roles = new Map(Object.entries(ctx.options.roles ?? {}))
-    if (!roles.size) throw new Error("opencode-roles: configure at least one role")
+    const configuredRoles = ctx.options.roles ?? {}
+    if (!Object.keys(configuredRoles).length) throw new Error("opencode-roles: configure at least one role")
+    const roleSettings = await RoleSettings.load(configuredRoles, ctx.storage)
     const agentRoles = new Map(Object.entries(ctx.options.agentRoles ?? {}))
     for (const [agent, role] of agentRoles) {
-      if (!roles.has(role)) throw new Error(`opencode-roles: unknown role @${role} for agent ${agent}`)
+      if (!roleSettings.has(role)) throw new Error(`opencode-roles: unknown role @${role} for agent ${agent}`)
     }
     const select = await loadSelector()
     const active = new Map<string, Model>()
@@ -151,25 +178,205 @@ export default {
     async function apply(sessionID: string, model: Model, state: Omit<Selection, "model">) {
       await ctx.session.switchModel({ sessionID, model })
       await ctx.storage.set(sessionID, { ...state, model: modelRef(model) })
+      await roleRpc.events.emit("selectionChanged", { sessionID })
     }
+
+    async function selectRole(sessionID: string, role: string, requested?: string) {
+      await roleSettings.refresh()
+      if (!roleSettings.has(role)) throw new SelectionError("unknown_role", `Unknown role: ${role}`)
+      if (!idle(await ctx.session.get({ sessionID }))) {
+        throw new SelectionError("session_busy", "Wait for the current turn before changing role")
+      }
+      let chain = roleSettings.available(role)
+      if (!chain?.length) throw new SelectionError("no_model", `No available model for @${role}`)
+      const mode = chain === roleSettings.configuredChain(role) ? "first" : "first-catalog"
+      if (requested) {
+        if (!chain.includes(requested)) throw new SelectionError("invalid_model", `${requested} is not available for @${role}`)
+        chain = [requested]
+      }
+      const model = await select(ctx, chain, [mode])
+      if (!model) throw new SelectionError("no_model", `No available model for @${role}`)
+      pending.delete(sessionID)
+      await apply(sessionID, model, { role })
+      return model
+    }
+
+    async function sessionInfo(sessionID?: string) {
+      if (!sessionID) return
+      try {
+        const [session, bound] = await Promise.all([
+          ctx.session.get({ sessionID }),
+          ctx.storage.get(sessionID) as Promise<Selection | undefined>,
+        ])
+        const model = session.model ? modelRef(session.model) : undefined
+        return {
+          ...(model ? { model } : {}),
+          ...(model && bound?.role && bound.model === model ? { role: bound.role } : {}),
+        }
+      } catch {
+        return
+      }
+    }
+
+    async function catalog() {
+      const { data } = await ctx.model.list()
+      return data
+        .map((model) => ({
+          providerID: model.providerID,
+          id: model.id,
+          name: model.name ?? model.id,
+          enabled: model.enabled,
+          status: model.status,
+          variants: model.variants,
+        }))
+        .sort((left, right) => left.providerID.localeCompare(right.providerID) || left.id.localeCompare(right.id))
+    }
+
+    async function snapshot(
+      sessionID?: string,
+      saved?: { notice: string; conflict?: boolean },
+      info?: Awaited<ReturnType<typeof sessionInfo>>,
+    ) {
+      const [roles, models, session] = await Promise.all([
+        Promise.resolve(roleSettings.snapshot()),
+        catalog(),
+        info ? Promise.resolve(info) : sessionInfo(sessionID),
+      ])
+      return {
+        ...roles,
+        catalog: models
+          .filter((model) => model.enabled && model.status === "active")
+          .map(({ providerID, id, name }) => ({ providerID, id, name })),
+        ...(session ? { session } : {}),
+        ...(saved ? { notice: saved.notice } : {}),
+        ...(saved?.conflict ? { conflict: true } : {}),
+      }
+    }
+
+    function savedNotice(
+      action: "order" | "models" | "reset",
+      info: Awaited<ReturnType<typeof sessionInfo>>,
+      role?: string,
+      fallback: readonly string[] = [],
+      removed: readonly string[] = [],
+    ): { notice: string; conflict?: boolean } {
+      const current = info?.model ? ` The current session model ${info.model} was not changed.` : " The current session model was not changed."
+      if (action === "reset") return { notice: `Reset to configured role defaults. Configured fallback was not changed.${current}` }
+      if (action === "order") return { notice: `Saved role order. Configured fallback was not changed.${current}` }
+      const fallbackRefs = new Set(fallback.map((entry) => parseModel(entry)?.reference))
+      const removedFromFallback = removed.filter((entry) => fallbackRefs.has(parseModel(entry)?.reference))
+      const currentRef = sessionModelReference(info?.model)
+      const currentRemoved = currentRef && removed.some((entry) => parseModel(entry)?.reference === currentRef)
+      if (removedFromFallback.length || currentRemoved) {
+        const details = removedFromFallback.length
+          ? `Removed from explicit selection: ${removedFromFallback.join(", ")}. It remains in the configured fallback.`
+          : `The current session model ${info?.model} is no longer in the explicit selection.`
+        return {
+          conflict: true,
+          notice: `Saved @${role} availability. ${details}${current}`,
+        }
+      }
+      return { notice: `Saved @${role} availability. Configured fallback was not changed.${current}` }
+    }
+
+    // Settings changes affect later explicit selection only. Fallback and automatic agent roles use the configured chain.
+    const roleRpc = await ctx.rpc.register(RoleSettingsRpc, {
+      overview: async (input) => {
+        await roleSettings.refresh()
+        return snapshot((input as { sessionID?: string }).sessionID)
+      },
+      reorder: async (input, context) => {
+        const value = input as { order?: string[]; sessionID?: string }
+        if (!Array.isArray(value.order)) return context.error("invalid_order", "Role order must be an array", { message: "Role order must be an array" })
+        try {
+          await roleSettings.reorder(value.order)
+        } catch (error) {
+          if (error instanceof RoleSettingsError) return context.error(error.code, error.message, { message: error.message })
+          throw error
+        }
+        const info = await sessionInfo(value.sessionID)
+        return snapshot(value.sessionID, savedNotice("order", info), info)
+      },
+      setModels: async (input, context) => {
+        const value = input as { role?: string; models?: string[]; expectedModels?: string[]; sessionID?: string }
+        if (typeof value.role !== "string" || !Array.isArray(value.models)) {
+          return context.error("invalid_models", "Role and models are required", { message: "Role and models are required" })
+        }
+        const models = await catalog()
+        let result
+        try {
+          result = await roleSettings.setModels(value.role, value.models, models, value.expectedModels)
+        } catch (error) {
+          if (error instanceof RoleSettingsError) return context.error(error.code, error.message, { message: error.message })
+          throw error
+        }
+        const info = await sessionInfo(value.sessionID)
+        const fallback = roleSettings.configuredChain(value.role) ?? []
+        return snapshot(value.sessionID, savedNotice("models", info, value.role, fallback, result.removed), info)
+      },
+      select: async (input, context) => {
+        const value = input as { sessionID?: string; role?: string; model?: string }
+        if (typeof value.sessionID !== "string" || typeof value.role !== "string") {
+          return context.error("unknown_role", "Session and role are required", { message: "Session and role are required" })
+        }
+        let model
+        try {
+          model = await selectRole(value.sessionID, value.role, value.model)
+        } catch (error) {
+          if (error instanceof SelectionError) return context.error(error.code, error.message, { message: error.message })
+          throw error
+        }
+        const info = await sessionInfo(value.sessionID)
+        const selected = modelRef(model)
+        const chain = roleSettings.configuredChain(value.role) ?? []
+        const outsideFallback = ctx.options.fallback !== false
+          && !chain.some((entry) => parseModel(entry)?.key === catalogKey(model.providerID, model.id))
+        const notice = `Selected @${value.role}: ${selected}.`
+        return snapshot(value.sessionID, outsideFallback
+          ? { notice: `${notice} Configured fallback cannot continue from this model.`, conflict: true }
+          : { notice }, info)
+      },
+      reset: async (input) => {
+        const value = input as { sessionID?: string }
+        await roleSettings.refresh()
+        const info = await sessionInfo(value.sessionID)
+        const currentRef = sessionModelReference(info?.model)
+        const affected = currentRef && roleSettings.snapshot().roles.filter(({ name, models, fallback }) =>
+          (!info?.role || info.role === name)
+          && models.some((entry) => parseModel(entry)?.reference === currentRef)
+          && !fallback.some((entry) => parseModel(entry)?.reference === currentRef))
+        await roleSettings.reset()
+        if (affected && affected.length) {
+          const roles = affected.map(({ name }) => `@${name}`).join(", ")
+          return snapshot(value.sessionID, {
+            notice: `Reset to configured role defaults. The current model ${info?.model} is no longer in explicit selection for ${roles}. The session model was not changed.`,
+            conflict: true,
+          }, info)
+        }
+        return snapshot(value.sessionID, savedNotice("reset", info), info)
+      },
+    })
 
     await ctx.command.transform((editor) => editor.add({
       name: "role",
-      description: `Select model role for this session: ${[...roles.keys()].join(", ")}; off disables fallback`,
+      description: `Select model role for this session: ${roleSettings.names().join(", ")}; off disables fallback`,
       async execute({ sessionID, prompt }) {
         const role = (prompt.text ?? "").trim().replace(/^@/, "")
         if (role === "off") {
           pending.delete(sessionID)
           await ctx.storage.set(sessionID, { role })
+          await roleRpc.events.emit("selectionChanged", { sessionID })
           return
         }
-        const chain = roles.get(role)
-        if (!chain) throw new Error(`Usage: /role <${[...roles.keys(), "off"].join(" | ")}>`)
-        if (!idle(await ctx.session.get({ sessionID }))) throw new Error("Wait for the current turn before changing role")
-        const model = await select(ctx, chain, ["first"])
-        if (!model) throw new Error(`No available model for @${role}`)
-        pending.delete(sessionID)
-        await apply(sessionID, model, { role })
+        try {
+          await selectRole(sessionID, role)
+        } catch (error) {
+          if (error instanceof SelectionError && error.code === "unknown_role") {
+            throw new Error(`Usage: /role <${[...roleSettings.names(), "off"].join(" | ")}>`)
+          }
+          if (error instanceof SelectionError) throw new Error(error.message)
+          throw error
+        }
       },
     }))
 
@@ -180,7 +387,7 @@ export default {
       const failure = pending.get(sessionID)
       pending.delete(sessionID)
       try {
-        const bound = await ctx.storage.get(sessionID)
+        const bound = await ctx.storage.get(sessionID) as Selection | undefined
         if (bound?.role === "off") return
         const revert = fallback && ctx.options.fallbackRevertPolicy !== "never" ? bound?.primary : undefined
         if (!agentRoles.size && !failure && !revert) return
@@ -205,12 +412,15 @@ export default {
             const configured = (await ctx.agent.get({ agentID: agent })).data.model
             if (!configured || modelRef(configured) !== currentModel) return
           }
-          const next = await select(ctx, roles.get(automaticRole)!, ["first"])
+          const next = await select(ctx, roleSettings.configuredChain(automaticRole)!, ["first"])
           if (next && await unchanged()) await apply(sessionID, next, { role: automaticRole, agent })
           return
         }
         if (agentChanged) {
-          if (await unchanged()) await ctx.storage.remove(sessionID)
+          if (await unchanged()) {
+            await ctx.storage.remove(sessionID)
+            await roleRpc.events.emit("selectionChanged", { sessionID })
+          }
           return
         }
         if (!fallback || (!failure && !revert) || (bound && bound.model !== currentModel)) return
@@ -232,7 +442,7 @@ export default {
           const failed = failure.model
           if (session.model && (session.model.providerID !== failed.providerID || session.model.id !== failed.id
             || (session.model.variant && session.model.variant !== "default" && session.model.variant !== failed.variant))) return
-          const chain = roles.get(role)
+          const chain = roleSettings.configuredChain(role)
           if (!chain) return
           next = await select(ctx, chain, [
             bound ? "next" : "next-default", modelRef(failed), failure.error, ...Object.keys(cooldowns),
