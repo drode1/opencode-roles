@@ -12,6 +12,7 @@
     ],
     "types": [],
     "paths": {
+      "@opencode/ui": ["./plugins/types/ui.d.ts"],
       "@opencode/plugin": [
         "./plugins/types/plugin.d.ts"
       ]

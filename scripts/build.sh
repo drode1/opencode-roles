@@ -31,3 +31,4 @@ assert (root / manifest.get("entry", "init.js")).is_file()
 PY
 node --check plugins/roles/init.js
 node --check plugins/roles/role-settings.js
+node --check plugins/roles/settings-panel.js

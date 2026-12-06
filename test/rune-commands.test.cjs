@@ -17,15 +17,25 @@ const config = {
 // A fresh window gets new commands, but shares the persistent host stores.
 function launch(saved, dialog, sessionId = "s") {
   const commands = new Map()
+  const ui = {
+    col: (_, children) => children, row: (_, children) => children,
+    field: props => props, button: props => props, text: text => text, divider: () => null,
+  }
+  let panel
   const module = { exports: {} }
   runInNewContext(readFileSync(entry, "utf8"), {
-    module, require: id => id === "@opencode/plugin" ? { defineWindow: setup => setup } : localRequire(id),
+    module, require: id => id === "@opencode/plugin" ? { defineWindow: setup => setup } : id === "@opencode/ui" ? ui : localRequire(id),
   })
   module.exports({
-    AddCommand(command) { commands.set(command.slash.name, command.run) },
+    CreateEditor: text => ({ Text: () => text, SetText: value => { text = value } }),
+    AddDialog(spec) { dialog.spec = spec; return { Refresh() {} } },
+    AddPanel(spec) { panel = spec; return { Refresh() {} } },
+    AddSlot(slot) { assert.equal(slot.at, "session.panel.end") },
+    AddCommand(command) { if (sessionId || !command.requiresSession) commands.set(command.slash.name, command.run) },
     GetService(name) {
+      if (name === "Layout") return { OpenPanel(id) { assert.equal(id, panel.id); commands.set("opened", panel.title) } }
       if (name === "Dialog") return dialog
-      if (name === "Sessions") return { Routed: () => ({ id: sessionId, serverId: "local" }) }
+      if (name === "Sessions") return { Routed: () => sessionId && ({ id: sessionId, serverId: "local" }) }
       assert.equal(name, "Store", "Запуск и команды не должны обращаться к сервису модели")
       return {
         Value: (key, fallback) => ({
@@ -42,9 +52,8 @@ function launch(saved, dialog, sessionId = "s") {
 }
 
 test("settings and session selection survive restart without changing the chain", async () => {
-  const saved = new Map()
+  const saved = new Map([["config", JSON.stringify(config)]])
   const commands = launch(saved, {
-    PromptAsync: () => JSON.stringify(config),
     SelectAsync({ options }) {
       assert.deepEqual(Array.from(options, o => [o.value, o.description]), [
         ["", undefined], ["fix", "a/m:low, a/m:High"], ["review", ""],
@@ -52,12 +61,11 @@ test("settings and session selection survive restart without changing the chain"
       return "review"
     },
   })
-  assert.equal(saved.size, 0)
   await commands.get("roles")()
+  assert.equal(commands.get("opened"), "Roles")
   await commands.get("role")()
   for (const [id, expected] of [["s", "review"], ["other", ""]]) {
     const restarted = launch(saved, {
-      PromptAsync({ initial }) { assert.deepEqual(JSON.parse(initial), config); return null },
       SelectAsync({ value }) { assert.equal(value, expected); return null },
     }, id)
     await restarted.get("roles")()
@@ -68,21 +76,27 @@ test("settings and session selection survive restart without changing the chain"
 
 test("cancel leaves empty stores untouched", async () => {
   const saved = new Map()
-  const commands = launch(saved, { PromptAsync: () => null, SelectAsync: () => null })
+  const commands = launch(saved, { SelectAsync: () => null })
   await commands.get("roles")()
   await commands.get("role")()
   assert.equal(saved.size, 0)
 })
 
-test("stale dialog cannot overwrite the first saved edit", async () => {
-  const saved = new Map()
-  const first = launch(saved, { PromptAsync: () => JSON.stringify(config) })
-  let warned = false
-  const second = launch(saved, {
-    async PromptAsync() { await first.get("roles")(); return '{"roles":[],"agentRoles":{}}' },
-    AlertAsync({ title }) { assert.match(title, /другом окне/); warned = true },
-  })
-  await second.get("roles")()
-  assert.equal(warned, true)
-  assert.deepEqual(JSON.parse(saved.get("config")), config)
+test("before session selection /roles opens the editor and persists a reordered chain", () => {
+  const saved = new Map([["config", JSON.stringify(config)]])
+  const dialog = { Open(id) { assert.equal(id, this.spec.id); this.opened = true } }
+  const commands = launch(saved, dialog, null)
+  const nodes = () => dialog.spec.render({}, {}).flat(Infinity)
+  commands.get("roles")()
+  assert.equal(dialog.opened, true)
+  nodes().filter(n => n?.text === "↑")[1].onPress()
+  nodes().find(n => n?.text === "Сохранить").onPress()
+  dialog.spec.onDismiss()
+  dialog.opened = false
+  commands.get("roles")()
+  assert.equal(dialog.opened, true)
+  const expected = ["a/m:low", "a/m:High", "a/m:low"]
+  assert.deepEqual(nodes().filter(n => n?.label === "Fallback").slice(0, 3).map(n => n.editor.Text()), expected)
+  assert.deepEqual(JSON.parse(saved.get("config")).roles[0].fallback, expected)
+  assert.equal(commands.has("role"), false)
 })

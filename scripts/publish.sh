@@ -22,7 +22,7 @@ staging=$(mktemp -d)
 trap 'rmdir "$staging" 2>/dev/null || { rm -f "$staging/index"; rmdir "$staging"; }' EXIT
 export GIT_INDEX_FILE="$staging/index"
 git read-tree --empty
-for path in README.md CHANGELOG.md plugins/roles/{plugin.toml,init.js,role-settings.js}; do
+for path in README.md CHANGELOG.md plugins/roles/{plugin.toml,init.js,role-settings.js,settings-panel.js}; do
     blob=$(git hash-object -w -- "$path")
     git update-index --add --cacheinfo "100644,$blob,$path"
 done
