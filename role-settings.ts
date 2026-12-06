@@ -21,10 +21,21 @@ export interface RoleSetting {
   overridden: boolean
 }
 
+export type FallbackRevertPolicy = "cooldown-expiry" | "never"
+
+export interface FallbackDefaults {
+  enabled: boolean
+  revert: FallbackRevertPolicy
+}
+
 export interface RoleSettingsSnapshot {
   defaults: boolean
+  fallbackEnabled: boolean
+  fallbackRevert: FallbackRevertPolicy
   roles: RoleSetting[]
 }
+
+const defaultFallback: FallbackDefaults = { enabled: true, revert: "cooldown-expiry" }
 
 export interface SetModelsResult {
   removed: string[]
@@ -42,6 +53,8 @@ export class RoleSettingsError extends Error {
 interface SavedSettings {
   order?: string[]
   models: Record<string, string[]>
+  fallbackEnabled?: boolean
+  fallbackRevert?: FallbackRevertPolicy
 }
 
 interface ParsedModel {
@@ -166,9 +179,19 @@ function parseOrder(value: unknown, configured: readonly string[]): string[] | u
   return order
 }
 
-function parseSaved(value: unknown, configured: ReadonlyMap<string, readonly string[]>): SavedSettings {
+function parseSaved(
+  value: unknown,
+  configured: ReadonlyMap<string, readonly string[]>,
+  defaults: FallbackDefaults,
+): SavedSettings {
   const result: SavedSettings = { models: Object.create(null) }
   if (!isRecord(value)) return result
+  if (typeof value.fallbackEnabled === "boolean" && value.fallbackEnabled !== defaults.enabled) {
+    result.fallbackEnabled = value.fallbackEnabled
+  }
+  if ((value.fallbackRevert === "cooldown-expiry" || value.fallbackRevert === "never") && value.fallbackRevert !== defaults.revert) {
+    result.fallbackRevert = value.fallbackRevert
+  }
   const order = parseOrder(value.order, [...configured.keys()])
   if (order && !sameList(order, [...configured.keys()])) result.order = order
   if (!isRecord(value.models)) return result
@@ -186,7 +209,8 @@ function parseSaved(value: unknown, configured: ReadonlyMap<string, readonly str
 }
 
 function hasOverrides(saved: SavedSettings): boolean {
-  return saved.order !== undefined || Object.keys(saved.models).length > 0
+  return saved.order !== undefined || saved.fallbackEnabled !== undefined || saved.fallbackRevert !== undefined
+    || Object.keys(saved.models).length > 0
 }
 
 // Locations load separate instances of the same plugin and share its settings.
@@ -197,15 +221,25 @@ export class RoleSettings {
     private readonly configured: ReadonlyMap<string, readonly string[]>,
     private readonly storage: RoleSettingsStorage,
     private saved: SavedSettings,
+    private readonly defaults: FallbackDefaults,
   ) {}
 
   static async load(
     configured: Record<string, readonly string[]>,
     storage: RoleSettingsStorage,
+    defaults: FallbackDefaults = defaultFallback,
   ): Promise<RoleSettings> {
     const roles = new Map(Object.entries(configured).map(([name, chain]) => [name, [...chain]]))
-    const saved = parseSaved(await storage.get(ROLE_SETTINGS_KEY), roles)
-    return new RoleSettings(roles, storage, saved)
+    const saved = parseSaved(await storage.get(ROLE_SETTINGS_KEY), roles, defaults)
+    return new RoleSettings(roles, storage, saved, defaults)
+  }
+
+  fallbackEnabled(): boolean {
+    return this.saved.fallbackEnabled ?? this.defaults.enabled
+  }
+
+  fallbackRevert(): FallbackRevertPolicy {
+    return this.saved.fallbackRevert ?? this.defaults.revert
   }
 
   order(): string[] {
@@ -252,6 +286,8 @@ export class RoleSettings {
   snapshot(): RoleSettingsSnapshot {
     return {
       defaults: !hasOverrides(this.saved),
+      fallbackEnabled: this.fallbackEnabled(),
+      fallbackRevert: this.fallbackRevert(),
       roles: this.order().map((name) => ({
         name,
         models: this.editableModels(name),
@@ -316,6 +352,18 @@ export class RoleSettings {
     })
   }
 
+  async setFallback(next: FallbackDefaults): Promise<void> {
+    await this.locked(async () => {
+      this.saved = await this.readSaved()
+      const saved: SavedSettings = { ...this.saved, models: { ...this.saved.models } }
+      if (next.enabled === this.defaults.enabled) delete saved.fallbackEnabled
+      else saved.fallbackEnabled = next.enabled
+      if (next.revert === this.defaults.revert) delete saved.fallbackRevert
+      else saved.fallbackRevert = next.revert
+      await this.persist(saved)
+    })
+  }
+
   async reset(): Promise<void> {
     await this.locked(async () => {
       await this.storage.remove(ROLE_SETTINGS_KEY)
@@ -324,7 +372,7 @@ export class RoleSettings {
   }
 
   private async readSaved(): Promise<SavedSettings> {
-    return parseSaved(await this.storage.get(ROLE_SETTINGS_KEY), this.configured)
+    return parseSaved(await this.storage.get(ROLE_SETTINGS_KEY), this.configured, this.defaults)
   }
 
   private async persist(next: SavedSettings): Promise<void> {

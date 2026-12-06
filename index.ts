@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises"
 import { setupCodexAccounts, type CodexRoutingContext } from "./codex-accounts.js"
+import { longerDelay } from "./quota-reset.js"
 import { RoleSettings, RoleSettingsError, catalogKey, parseModel } from "./role-settings.js"
 import { RoleSettingsRpc } from "./rpc.js"
 
@@ -56,7 +57,7 @@ type SessionEvent = {
   type: typeof eventTypes[number]
   created: number
   location?: { directory: string }
-  data: { sessionID: string; model?: Model; error?: { type: string; retryAfterMs?: number } }
+  data: { sessionID: string; model?: Model; error?: { type: string; retryAfterMs?: number; response?: { body?: string } } }
 }
 
 type Context = CodexRoutingContext & {
@@ -163,7 +164,10 @@ export default {
   async setup(ctx: Context) {
     const configuredRoles = ctx.options.roles ?? {}
     if (!Object.keys(configuredRoles).length) throw new Error("opencode-roles: configure at least one role")
-    const roleSettings = await RoleSettings.load(configuredRoles, ctx.storage)
+    const roleSettings = await RoleSettings.load(configuredRoles, ctx.storage, {
+      enabled: ctx.options.fallback !== false,
+      revert: ctx.options.fallbackRevertPolicy === "never" ? "never" : "cooldown-expiry",
+    })
     const agentRoles = new Map(Object.entries(ctx.options.agentRoles ?? {}))
     for (const [agent, role] of agentRoles) {
       if (!roleSettings.has(role)) throw new Error(`opencode-roles: unknown role @${role} for agent ${agent}`)
@@ -329,7 +333,7 @@ export default {
         const info = await sessionInfo(value.sessionID)
         const selected = modelRef(model)
         const chain = roleSettings.configuredChain(value.role) ?? []
-        const outsideFallback = ctx.options.fallback !== false
+        const outsideFallback = roleSettings.fallbackEnabled()
           && !chain.some((entry) => parseModel(entry)?.key === catalogKey(model.providerID, model.id))
         const notice = `Selected @${value.role}: ${selected}.`
         return snapshot(value.sessionID, outsideFallback
@@ -354,6 +358,17 @@ export default {
           }, info)
         }
         return snapshot(value.sessionID, savedNotice("reset", info), info)
+      },
+      setFallback: async (input, context) => {
+        const value = input as { enabled?: boolean; revert?: string; sessionID?: string }
+        if (typeof value.enabled !== "boolean" || (value.revert !== "cooldown-expiry" && value.revert !== "never")) {
+          return context.error("invalid_fallback", "Fallback settings are invalid", { message: "Fallback settings are invalid" })
+        }
+        await roleSettings.setFallback({ enabled: value.enabled, revert: value.revert })
+        const info = await sessionInfo(value.sessionID)
+        return snapshot(value.sessionID, {
+          notice: "Saved fallback settings. The current session model was not changed.",
+        }, info)
       },
     })
 
@@ -380,16 +395,14 @@ export default {
       },
     }))
 
-    const fallback = ctx.options.fallback !== false
-    if (!fallback && !agentRoles.size && !forgetAccount) return
-
     await ctx.session.hook("prompt", async ({ sessionID }) => {
       const failure = pending.get(sessionID)
       pending.delete(sessionID)
       try {
         const bound = await ctx.storage.get(sessionID) as Selection | undefined
         if (bound?.role === "off") return
-        const revert = fallback && ctx.options.fallbackRevertPolicy !== "never" ? bound?.primary : undefined
+        const fallback = roleSettings.fallbackEnabled()
+        const revert = fallback && roleSettings.fallbackRevert() !== "never" ? bound?.primary : undefined
         if (!agentRoles.size && !failure && !revert) return
 
         const session = await ctx.session.get({ sessionID })
@@ -462,13 +475,11 @@ export default {
       }
     })
 
-    if (!fallback && !forgetAccount) return
-
     void (async () => {
       for await (const event of ctx.event.subscribe({ types: eventTypes, signal: controller.signal })) {
         const { sessionID, model, error } = event.data
         if (event.type !== "session.step.started") forgetAccount?.(sessionID)
-        if (!fallback) continue
+        if (!roleSettings.fallbackEnabled()) continue
         if (event.type === "session.step.started") {
           if (model && event.location?.directory === ctx.location.directory) active.set(sessionID, model)
           continue
@@ -477,7 +488,7 @@ export default {
         active.delete(sessionID)
         pending.delete(sessionID)
         if (event.type === "session.execution.failed" && failed && error) {
-          pending.set(sessionID, { model: failed, error: error.type, failedAt: event.created, retryAfterMs: error.retryAfterMs })
+          pending.set(sessionID, { model: failed, error: error.type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) })
         }
         if (event.type === "session.deleted") await ctx.storage.remove(sessionID)
       }

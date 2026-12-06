@@ -43,8 +43,10 @@ const Snapshot = {
     session: Session,
     notice: { type: "string" },
     conflict: { type: "boolean" },
+    fallbackEnabled: { type: "boolean" },
+    fallbackRevert: { type: "string", enum: ["cooldown-expiry", "never"] },
   },
-  required: ["defaults", "roles", "catalog"],
+  required: ["defaults", "roles", "catalog", "fallbackEnabled", "fallbackRevert"],
   additionalProperties: false,
 } as const
 
@@ -125,6 +127,22 @@ export const RoleSettingsRpc = Rpc.define({
     reset: {
       input: SessionInput,
       output: Snapshot,
+    },
+    setFallback: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          enabled: { type: "boolean" },
+          revert: { type: "string", enum: ["cooldown-expiry", "never"] },
+        },
+        required: ["enabled", "revert"],
+        additionalProperties: false,
+      },
+      output: Snapshot,
+      errors: {
+        invalid_fallback: ErrorData,
+      },
     },
   },
   events: {

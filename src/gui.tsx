@@ -27,6 +27,8 @@ interface CatalogRow {
 
 interface Overview {
   defaults: boolean
+  fallbackEnabled: boolean
+  fallbackRevert: "cooldown-expiry" | "never"
   roles: RoleRow[]
   catalog: CatalogRow[]
   session?: { model?: string; role?: string }
@@ -195,8 +197,53 @@ function RolesView(props: { session: MountedSession }) {
         <Show when={!state.latest?.defaults}>
           <p style={{ "margin-block": "8px" }}>These settings override the configured roles and survive a restart.</p>
         </Show>
+        <section aria-label="Fallback" style={{ display: "grid", gap: "8px", "margin-block": "8px" }}>
+          <label style={{ display: "flex", gap: "8px", "align-items": "center" }}>
+            <input
+              type="checkbox"
+              checked={state.latest?.fallbackEnabled ?? false}
+              disabled={busy()}
+              onChange={(event) => {
+                const enabled = event.currentTarget.checked
+                const revert = state.latest?.fallbackRevert ?? "cooldown-expiry"
+                void save(
+                  () => props.session.server.client.rpc(RoleSettingsRpc).setFallback(
+                    { sessionID: props.session.id, enabled, revert },
+                    requestOptions(),
+                  ),
+                  () => "Saved fallback settings.",
+                )
+              }}
+            />
+            Switch to the next model after a provider error
+          </label>
+          <label style={{ display: "flex", gap: "8px", "align-items": "center", "flex-wrap": "wrap" }}>
+            Return to the original model
+            <select
+              aria-label="When to return to the original model"
+              value={state.latest?.fallbackRevert ?? "cooldown-expiry"}
+              disabled={busy() || !state.latest?.fallbackEnabled}
+              onChange={(event) => {
+                const revert = event.currentTarget.value === "never" ? "never" : "cooldown-expiry"
+                void save(
+                  () => props.session.server.client.rpc(RoleSettingsRpc).setFallback(
+                    { sessionID: props.session.id, enabled: true, revert },
+                    requestOptions(),
+                  ),
+                  () => "Saved fallback settings.",
+                )
+              }}
+            >
+              <option value="cooldown-expiry">When the provider limit resets</option>
+              <option value="never">Keep the fallback model</option>
+            </select>
+          </label>
+          <p style={{ margin: "0" }}>
+            After a quota error the fallback model stays until the provider reset, for at most 8 days.
+          </p>
+        </section>
         <p style={{ "margin-block": "8px" }}>
-          Availability controls /role and the selection actions. Fallback and automatic agent roles keep the configured chain.
+          Availability controls /role and the selection actions. The fallback chain below stays the configured chain.
         </p>
         <p id={reorderHint} style={{ "margin-block": "8px" }}>
           Drag by the handle or use ↑ and ↓ on a focused handle to reorder roles.
@@ -334,12 +381,9 @@ function RolesView(props: { session: MountedSession }) {
                                 Add
                               </ctx.ui.Button>
                             </form>
-                            <Show when={role().fallback.length}>
-                              <details style={{ "margin-block-start": "6px" }}>
-                                <summary>Configured fallback</summary>
-                                <code style={{ "overflow-wrap": "anywhere" }}>{role().fallback.join(", ")}</code>
-                              </details>
-                            </Show>
+                            <p style={{ "margin-block": "6px 0" }}>
+                              Fallback chain: <code style={{ "overflow-wrap": "anywhere" }}>{role().fallback.join(", ")}</code>
+                            </p>
                           </td>
                           <td style={cellStyle}>
                             <ctx.ui.Button

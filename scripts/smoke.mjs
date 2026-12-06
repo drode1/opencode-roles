@@ -21,7 +21,9 @@ await plugin.setup({
   model: { list: async () => ({ data: [{
     providerID: "cursor", id: "model", enabled: true, status: "active", variants: [{ id: "High" }],
   }] }) },
+  event: { async *subscribe() {} },
   session: {
+    hook: () => {},
     get: async () => ({ time: {} }),
     switchModel: async (selection) => { model = selection.model },
   },
@@ -54,6 +56,7 @@ await plugin.setup({
   })) }) },
   storage: memoryStorage(states),
   rpc: { register: async () => rpcRegistration },
+  event: { async *subscribe() {} },
   session: {
     hook: (_, callback) => { prompt = callback },
     get: async ({ sessionID }) => sessions.get(sessionID),
@@ -344,7 +347,9 @@ const setupRoles = async () => {
     },
     command: { transform: (register) => register({ add: (command) => { runRoleSettings = command.execute } }) },
     model: { list: async () => ({ data: catalog }) },
+    event: { async *subscribe() {} },
     session: {
+      hook: () => {},
       get: async ({ sessionID }) => roleSessions.get(sessionID),
       switchModel: async ({ sessionID, model }) => { roleSessions.get(sessionID).model = model; switches += 1 },
     },
@@ -357,6 +362,8 @@ await setupRoles()
 const initial = await roleRpc.overview({ sessionID: "roles" }, rpcContext)
 assert.deepEqual(initial.roles.map(({ name }) => name), ["review", "fixer"])
 assert.equal(initial.defaults, true)
+assert.equal(initial.fallbackEnabled, false)
+assert.equal(initial.fallbackRevert, "cooldown-expiry")
 assert.deepEqual(initial.roles.find(({ name }) => name === "review").fallback, ["cursor/gpt:high", "openai/gpt:high"])
 assert.deepEqual(initial.catalog.map(({ providerID, id }) => `${providerID}/${id}`), ["cursor/composer", "cursor/gpt", "openai/gpt", "openrouter/org/model:free"])
 
@@ -437,22 +444,39 @@ const restarted = await plugin.setup({
   },
   command: { transform: () => {} },
   model: { list: async () => ({ data: catalog }) },
+  event: { async *subscribe() {} },
   session: {
+    hook: () => {},
     get: async ({ sessionID }) => roleSessions.get(sessionID),
     switchModel: async ({ sessionID, model }) => { roleSessions.get(sessionID).model = model; switches += 1 },
   },
   storage: roleStorage,
   rpc: { register: async (_, handlers) => { roleRpc = handlers; return rpcRegistration } },
 })
-assert.equal(restarted, undefined)
+assert.equal(typeof restarted, "function")
 const afterRestart = await roleRpc.overview({ sessionID: "roles" }, rpcContext)
 assert.deepEqual(afterRestart.roles.map(({ name }) => name), ["fixer", "review"])
 assert.deepEqual(afterRestart.roles.find(({ name }) => name === "review").models, ["openai/gpt:high", "cursor/composer:off"])
 assert.deepEqual(afterRestart.roles.find(({ name }) => name === "review").fallback, ["cursor/gpt:high", "openai/gpt:high"])
+assert.equal(afterRestart.fallbackEnabled, false)
+
+const savedFallback = await roleRpc.setFallback({ sessionID: "roles", enabled: true, revert: "never" }, rpcContext)
+assert.equal(savedFallback.fallbackEnabled, true)
+assert.equal(savedFallback.fallbackRevert, "never")
+assert.equal(savedFallback.defaults, false)
+assert.match(savedFallback.notice, /current session model was not changed/i)
+assert.equal(switches, 3)
+const rejectedFallback = await roleRpc.setFallback({ enabled: true, revert: "later" }, rpcContext)
+assert.equal(rejectedFallback.type, "invalid_fallback")
+const keptFallback = await roleRpc.overview({ sessionID: "roles" }, rpcContext)
+assert.equal(keptFallback.fallbackEnabled, true)
+assert.equal(keptFallback.fallbackRevert, "never")
 
 await roleRpc.select({ sessionID: "roles", role: "review", model: "cursor/composer:off" }, rpcContext)
 const reset = await roleRpc.reset({ sessionID: "roles" }, rpcContext)
 assert.equal(reset.defaults, true)
+assert.equal(reset.fallbackEnabled, false)
+assert.equal(reset.fallbackRevert, "cooldown-expiry")
 assert.deepEqual(reset.roles.map(({ name }) => name), ["review", "fixer"])
 assert.equal(roleStorage.values.has("role-settings"), false)
 assert.equal(reset.conflict, true)

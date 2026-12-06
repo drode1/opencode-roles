@@ -68,6 +68,8 @@ describe("role settings", () => {
     expect(roles.order()).toEqual(["review", "fixer"])
     expect(roles.snapshot()).toEqual({
       defaults: true,
+      fallbackEnabled: true,
+      fallbackRevert: "cooldown-expiry",
       roles: [
         { name: "review", models: configured.review, fallback: configured.review, overridden: false },
         { name: "fixer", models: configured.fixer, fallback: configured.fixer, overridden: false },
@@ -334,6 +336,22 @@ describe("role settings", () => {
     expect(roles.snapshot().defaults).toBe(true)
   })
 
+
+  test("saves fallback settings and restores the configured defaults", async () => {
+    const storage = memoryStorage()
+    const roles = await RoleSettings.load(configured, storage, { enabled: true, revert: "cooldown-expiry" })
+    expect(roles.fallbackEnabled()).toBe(true)
+    expect(roles.fallbackRevert()).toBe("cooldown-expiry")
+    expect(roles.snapshot()).toMatchObject({ defaults: true, fallbackEnabled: true, fallbackRevert: "cooldown-expiry" })
+    await roles.setFallback({ enabled: false, revert: "never" })
+    const restarted = await RoleSettings.load(configured, storage, { enabled: true, revert: "cooldown-expiry" })
+    expect(restarted.fallbackEnabled()).toBe(false)
+    expect(restarted.fallbackRevert()).toBe("never")
+    expect(restarted.snapshot().defaults).toBe(false)
+    await restarted.setFallback({ enabled: true, revert: "cooldown-expiry" })
+    expect(restarted.snapshot().defaults).toBe(true)
+    expect(storage.values.size).toBe(0)
+  })
   test("serializes concurrent mutations from two plugin instances", async () => {
     const storage = memoryStorage()
     const first = await settings(storage)
