@@ -1,4 +1,5 @@
 {
+  "panelDescription": "Agent roles and model order",
   "loading": "Loading roles…",
   "loadError": "Could not load OpenCode settings.",
   "badConfig": "Invalid OpenCode configuration response.",

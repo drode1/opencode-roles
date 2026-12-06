@@ -119,7 +119,7 @@ function registerPanel(ctx, ui, config) {
   }
 
   const panel = ctx.AddPanel({
-    id: "settings", title: "Roles", icon: "settings", pane: "side",
+    id: "settings", title: "Roles", icon: "agent-roles", description: tr("panelDescription"), pane: "side",
     onClose: ({ sessionId }) => { drafts.delete(sessionId) },
     render: (_view, { sessionId }) => renderEditor(sessionId, panel),
   })
