@@ -33,6 +33,7 @@ function launch(saved, dialog, sessionId = "s") {
     AddSlot(slot) { assert.equal(slot.at, "session.panel.end") },
     AddCommand(command) { if (sessionId || !command.requiresSession) commands.set(command.slash.name, command.run) },
     GetService(name) {
+      if (name === "Server") return { Resource: () => ({status:"ready",json:[{info:{plugins:[{package:"git+file:///mirror/opencode-roles.git#abc",options:{roles:{configured:["openai/test"]},agentRoles:{build:"configured"}}}]}}]}) }
       if (name === "Layout") return { OpenPanel(id) { assert.equal(id, panel.id); commands.set("opened", panel.title) } }
       if (name === "Dialog") return dialog
       if (name === "Sessions") return { Routed: () => sessionId && ({ id: sessionId, serverId: "local" }) }
@@ -76,7 +77,7 @@ test("settings and session selection survive restart without changing the chain"
 
 test("cancel leaves empty stores untouched", async () => {
   const saved = new Map()
-  const commands = launch(saved, { SelectAsync: () => null })
+  const commands = launch(saved, { SelectAsync: ({options}) => { assert.ok(options.some(row => row.value === "configured")); return null } })
   await commands.get("roles")()
   await commands.get("role")()
   assert.equal(saved.size, 0)
