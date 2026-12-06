@@ -1,13 +1,24 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "ESNext",
+    "module": "Preserve",
     "moduleResolution": "Bundler",
-    "jsx": "preserve",
-    "jsxImportSource": "solid-js",
+    "allowJs": true,
+    "checkJs": true,
     "strict": true,
     "noEmit": true,
-    "skipLibCheck": true
+    "lib": [
+      "ES2022"
+    ],
+    "types": [],
+    "paths": {
+      "@opencode/plugin": [
+        "./plugins/types/plugin.d.ts"
+      ]
+    }
   },
-  "include": ["*.ts", "src/**/*.tsx", "test/**/*.ts", "vite.config.ts"]
+  "include": [
+    "plugins/**/*.js",
+    "plugins/**/*.d.ts"
+  ]
 }

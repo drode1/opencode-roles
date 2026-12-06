@@ -21,36 +21,21 @@ jobs:
       - name: Prepare tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git
+          apt-get install -y --no-install-recommends ca-certificates curl git python3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Rust and Bun
+      - name: Install verification tools
         run: |
-          installer="$RUNNER_TEMP/rustup-init"
-          curl --fail --silent --show-error --location --retry 3 \
-            https://static.rust-lang.org/rustup/archive/1.28.2/x86_64-unknown-linux-gnu/rustup-init \
-            --output "$installer"
-          echo "20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c  $installer" | sha256sum --check
-          chmod +x "$installer"
-          "$installer" -y --no-modify-path --profile minimal --default-toolchain 1.100.1 \
-            --target wasm32-unknown-unknown --component clippy --component rustfmt
-          npm install --prefix "$RUNNER_TEMP/opencode-tools" --no-save --no-package-lock --ignore-scripts \
-            @oven/bun-linux-x64@1.4.5
-          mkdir -p "$RUNNER_TEMP/opencode-tools/bin"
-          ln -s "$RUNNER_TEMP/opencode-tools/node_modules/@oven/bun-linux-x64/bin/bun" "$RUNNER_TEMP/opencode-tools/bin/bun"
-          printf '%s\n' "$HOME/.cargo/bin" "$RUNNER_TEMP/opencode-tools/bin" >> "$GITHUB_PATH"
-      - name: Install GUI build dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Build and verify the package
+          npm install --prefix "$RUNNER_TEMP/roles-tools" --no-save --no-package-lock typescript@5.9.3 deno@2.5.6
+          echo "$RUNNER_TEMP/roles-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Verify Rune plugin
         run: |
-          cargo fmt --check
-          cargo clippy --locked --offline --all-targets -- -D warnings
-          cargo clippy --locked --offline --target wasm32-unknown-unknown -- -D warnings
-          bash scripts/build.sh
-          cargo test --locked --offline
-          bun test test
-          bun --no-env-file scripts/smoke.mjs
+          npm run lint
+          npm run typecheck
+          npm run build
+          npm test
+          git diff --check
       - name: Authorize Forgejo publication
         if: github.server_url != 'https://github.com' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
