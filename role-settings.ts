@@ -101,6 +101,16 @@ export function modelOptions(
   return options
 }
 
+export function roleOrderAfterDrop(order: readonly string[], moved: string, target: string): string[] | undefined {
+  const from = order.indexOf(moved)
+  const to = order.indexOf(target)
+  if (from < 0 || to < 0 || from === to) return
+  const next = [...order]
+  next.splice(from, 1)
+  next.splice(to, 0, moved)
+  return next
+}
+
 function parseModels(value: readonly string[], keys?: ReadonlySet<string>, retained: readonly string[] = []): ParsedModel[] {
   if (!Array.isArray(value) || value.length === 0) throw new RoleSettingsError("invalid_models", "A role needs at least one model")
   const seen = new Set<string>()

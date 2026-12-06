@@ -8,8 +8,8 @@ import {
   Plugin,
   usePlugin,
 } from "@opencode/plugin/gui"
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js"
-import { modelOptions } from "../role-settings.js"
+import { createEffect, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
+import { modelOptions, roleOrderAfterDrop } from "../role-settings.js"
 import { RoleSettingsRpc } from "../rpc.js"
 
 interface RoleRow {
@@ -39,12 +39,24 @@ function message(error: unknown): string {
   return String(error)
 }
 
+const cellStyle = {
+  padding: "6px 8px",
+  "text-align": "start",
+  "vertical-align": "top",
+  "border-bottom": "1px solid color-mix(in srgb, currentColor 18%, transparent)",
+} as const
+
 function RolesView(props: { session: MountedSession }) {
   const ctx = usePlugin()
   const [revision, setRevision] = createSignal(0)
-  const [selected, setSelected] = createSignal<string>()
+  const [dragged, setDragged] = createSignal<string>()
+  const [dropTarget, setDropTarget] = createSignal<string>()
+  const [keyboardHandle, setKeyboardHandle] = createSignal<HTMLButtonElement>()
+  const [editing, setEditing] = createSignal<string>()
   const [notice, setNotice] = createSignal<{ error: boolean; conflict?: boolean; text: string }>()
   const [saving, setSaving] = createSignal(false)
+  const modelsList = createUniqueId()
+  const reorderHint = createUniqueId()
   function requestOptions() {
     const directory = props.session.location?.directory
     return directory ? { location: { directory } } : undefined
@@ -71,7 +83,7 @@ function RolesView(props: { session: MountedSession }) {
         types: ["session.model.selected", "rpc.local.opencode-roles.settings.selectionChanged"],
         signal: controller.signal,
       })) {
-        if (event.data.sessionID === id) setRevision((value) => value + 1)
+        if ("sessionID" in event.data && event.data.sessionID === id) setRevision((value) => value + 1)
       }
     })().catch((error) => {
       if (!controller.signal.aborted) setNotice({ error: true, text: `Could not track session model: ${message(error)}` })
@@ -79,36 +91,52 @@ function RolesView(props: { session: MountedSession }) {
   })
   const busy = () => saving() || state.loading || Boolean(state.error)
   const roles = () => state.latest?.roles ?? []
-  const active = () => roles().find(({ name }) => name === selected()) ?? roles()[0]
+  const roleOrder = () => roles().map(({ name }) => name)
   const catalog = () => {
-    const role = active()
+    const role = roles().find(({ name }) => name === editing())
     return role ? modelOptions(role.models, role.fallback, state.latest?.catalog ?? []) : []
   }
+  createEffect(() => {
+    const handle = keyboardHandle()
+    if (!handle || busy()) return
+    setKeyboardHandle(undefined)
+    queueMicrotask(() => {
+      // Moving a focused row can leave the document body focused.
+      if (handle.isConnected && document.activeElement === document.body) handle.focus()
+    })
+  })
 
   async function save(action: () => Promise<unknown>, success: (result: Overview) => string) {
-    if (busy()) return
+    if (busy()) return false
     setSaving(true)
     setNotice(undefined)
     try {
-      const result = (await action()) as Overview
+      const result = (await action()) as Overview | { message?: string; data?: { message?: string } }
+      if (!("roles" in result)) throw new Error(result.data?.message ?? result.message ?? "Could not save role settings.")
       setNotice({ error: false, conflict: result.conflict, text: success(result) })
+      return true
     } catch (error) {
       setNotice({ error: true, text: message(error) })
+      return false
     } finally {
       setRevision((value) => value + 1)
       setSaving(false)
     }
   }
 
-  function reorder(index: number, offset: number) {
-    const order = roles().map(({ name }) => name)
-    const target = index + offset
-    if (target < 0 || target >= order.length) return
-    ;[order[index], order[target]] = [order[target], order[index]]
+  function reorder(moved: string, target: string, handle?: HTMLButtonElement) {
+    const order = roleOrderAfterDrop(roleOrder(), moved, target)
+    if (busy() || !order) return
     void save(
       () => props.session.server.client.rpc(RoleSettingsRpc).reorder({ order, sessionID: props.session.id }, requestOptions()),
       (result) => result.notice ?? "Saved role order.",
     )
+    if (handle) setKeyboardHandle(handle)
+  }
+
+  function finishDrag() {
+    setDragged(undefined)
+    setDropTarget(undefined)
   }
 
   function remove(role: RoleRow, model: string) {
@@ -120,7 +148,7 @@ function RolesView(props: { session: MountedSession }) {
   }
 
   function updateModels(role: RoleRow, models: string[]) {
-    void save(
+    return save(
       () => props.session.server.client.rpc(RoleSettingsRpc).setModels({
         role: role.name,
         models,
@@ -170,94 +198,171 @@ function RolesView(props: { session: MountedSession }) {
         <p style={{ "margin-block": "8px" }}>
           Availability controls /role and the selection actions. Fallback and automatic agent roles keep the configured chain.
         </p>
-        <h3>Order</h3>
-        <div style={{ display: "flex", "flex-direction": "column", gap: "4px" }}>
-          <For each={roles()}>
-            {(role, index) => (
-              <div style={{ display: "flex", gap: "4px", "align-items": "center", "flex-wrap": "wrap" }}>
-                <ctx.ui.Button
-                  variant={active()?.name === role.name ? "contrast" : "ghost"}
-                  aria-pressed={active()?.name === role.name}
-                  onClick={() => setSelected(role.name)}
-                >
-                  @{role.name} - {role.models.length} available
-                </ctx.ui.Button>
-                <ctx.ui.Button
-                  size="small"
-                  disabled={busy() || index() === 0}
-                  onClick={() => reorder(index(), -1)}
-                >
-                  Up
-                </ctx.ui.Button>
-                <ctx.ui.Button
-                  size="small"
-                  disabled={busy() || index() === roles().length - 1}
-                  onClick={() => reorder(index(), 1)}
-                >
-                  Down
-                </ctx.ui.Button>
-                <ctx.ui.Button
-                  size="small"
-                  disabled={busy() || role.models.length === 0}
-                  onClick={() => {
-                    setSelected(role.name)
-                    choose(role)
-                  }}
-                >
-                  Use
-                </ctx.ui.Button>
-              </div>
-            )}
-          </For>
+        <p id={reorderHint} style={{ "margin-block": "8px" }}>
+          Drag by the handle or use ↑ and ↓ on a focused handle to reorder roles.
+        </p>
+        <div style={{ "overflow-x": "auto" }}>
+          <table aria-label="Roles" style={{ width: "100%", "min-width": "26rem", "border-collapse": "collapse" }}>
+            <thead>
+              <tr>
+                <th scope="col" style={cellStyle}>Order</th>
+                <th scope="col" style={cellStyle}>Role</th>
+                <th scope="col" style={{ ...cellStyle, width: "100%" }}>Available models</th>
+                <th scope="col" style={cellStyle}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={roleOrder()}>
+                {(name, index) => {
+                  const [modelInput, setModelInput] = createSignal("")
+                  return (
+                    <Show when={roles().find((role) => role.name === name)}>
+                      {(role) => (
+                        <tr
+                          style={{
+                            background: dropTarget() === name
+                              ? "color-mix(in srgb, currentColor 12%, transparent)"
+                              : "transparent",
+                          }}
+                          onDragOver={(event) => {
+                            if (busy() || !dragged() || dragged() === name || !event.dataTransfer) return
+                            event.preventDefault()
+                            event.dataTransfer.dropEffect = "move"
+                            setDropTarget(name)
+                          }}
+                          onDragLeave={(event) => {
+                            if (dropTarget() === name && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                              setDropTarget(undefined)
+                            }
+                          }}
+                          onDrop={(event) => {
+                            const moved = dragged()
+                            if (!moved) return
+                            event.preventDefault()
+                            finishDrag()
+                            if (!busy()) reorder(moved, name)
+                          }}
+                        >
+                          <td style={cellStyle}>
+                            <button
+                              type="button"
+                              aria-label={`Reorder @${name}`}
+                              aria-describedby={reorderHint}
+                              aria-disabled={busy()}
+                              draggable={!busy() && roleOrder().length > 1}
+                              disabled={roleOrder().length < 2}
+                              style={{ cursor: "grab", padding: "4px 8px", "font-size": "1rem" }}
+                              onDragStart={(event) => {
+                                if (!event.dataTransfer) return
+                                event.dataTransfer.setData("text/plain", `@${name}`)
+                                event.dataTransfer.effectAllowed = "move"
+                                setDragged(name)
+                              }}
+                              onDragEnd={finishDrag}
+                              onKeyDown={(event) => {
+                                if (busy() || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return
+                                event.preventDefault()
+                                const target = roleOrder()[index() + (event.key === "ArrowUp" ? -1 : 1)]
+                                if (target) reorder(name, target, event.currentTarget)
+                              }}
+                            >
+                              <span aria-hidden="true">☷</span>
+                            </button>
+                          </td>
+                          <th scope="row" style={cellStyle}>@{name}</th>
+                          <td style={cellStyle}>
+                            <div style={{ display: "flex", "flex-wrap": "wrap", gap: "4px 8px" }}>
+                              <For each={role().models}>
+                                {(model) => (
+                                  <div style={{ display: "flex", gap: "2px", "align-items": "center" }}>
+                                    <ctx.ui.Button
+                                      size="small"
+                                      variant="ghost"
+                                      aria-label={`Use ${model} for @${name}`}
+                                      disabled={busy()}
+                                      onClick={() => choose(role(), model)}
+                                    >
+                                      <code style={{ "overflow-wrap": "anywhere", "white-space": "normal" }}>
+                                        {model.endsWith("#") ? model.slice(0, -1) : model}
+                                      </code>
+                                    </ctx.ui.Button>
+                                    <ctx.ui.Button
+                                      size="small"
+                                      variant="danger"
+                                      aria-label={`Remove ${model} from @${name}`}
+                                      disabled={busy() || role().models.length <= 1}
+                                      onClick={() => remove(role(), model)}
+                                    >
+                                      ×
+                                    </ctx.ui.Button>
+                                  </div>
+                                )}
+                              </For>
+                            </div>
+                            <form
+                              style={{ display: "flex", gap: "6px", "align-items": "center", "margin-block-start": "6px" }}
+                              onSubmit={async (event) => {
+                                event.preventDefault()
+                                const value = modelInput().trim()
+                                if (value && await updateModels(role(), [...role().models, value])) setModelInput("")
+                              }}
+                            >
+                              <input
+                                type="text"
+                                aria-label={`Add model to @${name}`}
+                                placeholder="provider/model[:variant]"
+                                list={modelsList}
+                                value={modelInput()}
+                                readOnly={busy()}
+                                autocomplete="off"
+                                spellcheck={false}
+                                style={{
+                                  flex: "1",
+                                  "min-width": "0",
+                                  "max-width": "24rem",
+                                  "font-family": "monospace",
+                                  padding: "4px 6px",
+                                  color: "inherit",
+                                  background: "transparent",
+                                  border: "1px solid color-mix(in srgb, currentColor 30%, transparent)",
+                                  "border-radius": "4px",
+                                }}
+                                onFocus={() => setEditing(name)}
+                                onInput={(event) => setModelInput(event.currentTarget.value)}
+                              />
+                              <ctx.ui.Button size="small" type="submit" disabled={busy() || !modelInput().trim()}>
+                                Add
+                              </ctx.ui.Button>
+                            </form>
+                            <Show when={role().fallback.length}>
+                              <details style={{ "margin-block-start": "6px" }}>
+                                <summary>Configured fallback</summary>
+                                <code style={{ "overflow-wrap": "anywhere" }}>{role().fallback.join(", ")}</code>
+                              </details>
+                            </Show>
+                          </td>
+                          <td style={cellStyle}>
+                            <ctx.ui.Button
+                              size="small"
+                              aria-label={`Use @${name}`}
+                              disabled={busy() || role().models.length === 0}
+                              onClick={() => choose(role())}
+                            >
+                              Use
+                            </ctx.ui.Button>
+                          </td>
+                        </tr>
+                      )}
+                    </Show>
+                  )
+                }}
+              </For>
+            </tbody>
+          </table>
         </div>
-        <Show when={active()}>
-          {(role) => (
-            <>
-              <h3 style={{ "margin-block-start": "16px" }}>@{role().name} available models</h3>
-              <div style={{ display: "flex", "flex-direction": "column", gap: "4px" }}>
-                <For each={role().models}>
-                  {(model) => (
-                    <div style={{ display: "flex", gap: "8px", "align-items": "center" }}>
-                      <code>{model.endsWith("#") ? model.slice(0, -1) : model}</code>
-                      <ctx.ui.Button
-                        size="small"
-                        variant="danger"
-                        disabled={busy() || role().models.length <= 1}
-                        onClick={() => remove(role(), model)}
-                      >
-                        Remove
-                      </ctx.ui.Button>
-                    </div>
-                  )}
-                </For>
-              </div>
-              <div style={{ "margin-block-start": "12px" }}>
-                <ctx.ui.Select
-                  label={`Add model to @${role().name}`}
-                  placeholder="Add model from catalog"
-                  value={undefined}
-                  disabled={busy() || catalog().length === 0}
-                  options={catalog()}
-                  onChange={(value) => updateModels(role(), [...role().models, value])}
-                />
-              </div>
-              <Show when={role().fallback.length}>
-                <p style={{ "margin-block": "8px" }}>
-                  Configured fallback, unchanged: <code>{role().fallback.join(", ")}</code>
-                </p>
-              </Show>
-              <h3 style={{ "margin-block-start": "16px" }}>Select in this session</h3>
-              <ctx.ui.Select
-                label={`Select model for @${role().name}`}
-                placeholder="Select available model"
-                value={undefined}
-                disabled={busy() || role().models.length === 0}
-                options={role().models.map((model) => ({ value: model, label: model.endsWith("#") ? model.slice(0, -1) : model }))}
-                onChange={(value) => choose(role(), value)}
-              />
-            </>
-          )}
-        </Show>
+        <datalist id={modelsList}>
+          <For each={catalog()}>{(model) => <option value={model.value} label={model.label} />}</For>
+        </datalist>
         <div style={{ "margin-block-start": "16px" }}>
           <ctx.ui.Button
             variant="neutral"

@@ -4,6 +4,7 @@ import {
   RoleSettingsError,
   ROLE_SETTINGS_KEY,
   modelOptions,
+  roleOrderAfterDrop,
   type RoleCatalogModel,
   type RoleSettingsStorage,
 } from "../role-settings.ts"
@@ -48,6 +49,20 @@ async function settings(storage: RoleSettingsStorage = memoryStorage()) {
 }
 
 describe("role settings", () => {
+  test("dropping a role moves it into the target position without swapping the other rows", () => {
+    const order = ["default", "slow", "review", "fixer"]
+    expect(roleOrderAfterDrop(order, "default", "review")).toEqual(["slow", "review", "default", "fixer"])
+    expect(roleOrderAfterDrop(order, "fixer", "slow")).toEqual(["default", "fixer", "slow", "review"])
+    expect(order).toEqual(["default", "slow", "review", "fixer"])
+  })
+
+  test("dropping on the same or a missing row does not save a new order", () => {
+    const order = ["default", "review"]
+    expect(roleOrderAfterDrop(order, "review", "review")).toBeUndefined()
+    expect(roleOrderAfterDrop(order, "missing", "review")).toBeUndefined()
+    expect(roleOrderAfterDrop(order, "review", "missing")).toBeUndefined()
+  })
+
   test("uses configured roles and models when nothing is saved", async () => {
     const roles = await settings()
     expect(roles.order()).toEqual(["review", "fixer"])
