@@ -383,11 +383,26 @@ function RolesView(props: { session: MountedSession }) {
 }
 
 export default Plugin.define({
+  icons: {
+    roles: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+      <rect x="3" y="5" width="18" height="14" rx="2"/>
+      <circle cx="9" cy="10" r="2"/>
+      <path d="M6 16a3 3 0 0 1 6 0m3-6h3m-3 4h3"/>
+    </svg>`,
+  },
   setup(ctx) {
     const tab: PanelTab = {
       id: "roles",
       title: "Roles",
       closable: "hover",
+      label: () => (
+        <span style={{ display: "inline-flex", "align-items": "center", gap: "6px" }}>
+          <span aria-hidden="true" style={{ display: "inline-flex" }}>
+            <ctx.ui.Icon name={ctx.icons.roles} size="small" />
+          </span>
+          {tab.title}
+        </span>
+      ),
     }
     const open = () => {
       const session = ctx.sessions.current()
@@ -410,7 +425,8 @@ export default Plugin.define({
       return {
         id: "open",
         menu: "session.panel",
-        title: "Roles",
+        title: tab.title,
+        icon: ctx.icons.roles,
         opened: !!session && ctx.layout.state(`${ctx.id}:${tab.id}`, session) !== "closed",
         run: open,
       }
