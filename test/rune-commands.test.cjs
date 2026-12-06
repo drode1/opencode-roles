@@ -33,6 +33,7 @@ function launch(saved, dialog, sessionId = "s") {
     AddSlot(slot) { assert.equal(slot.at, "session.panel.end") },
     AddCommand(command) { if (sessionId || !command.requiresSession) commands.set(command.slash.name, command.run) },
     GetService(name) {
+      if(name==="I18n")return {T:key=>require("../plugins/roles/locales/ru.json")[key]};
       if (name === "Server") return { Resource: () => ({status:"ready",json:[{info:{plugins:[{package:"git+file:///mirror/opencode-roles.git#abc",options:{roles:{configured:["openai/test"]},agentRoles:{build:"configured"}}}]}}]}) }
       if (name === "Layout") return { OpenPanel(id) { assert.equal(id, panel.id); commands.set("opened", panel.title) } }
       if (name === "Dialog") return dialog

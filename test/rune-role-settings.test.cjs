@@ -10,7 +10,7 @@ const config = {
 }
 
 test("round trip preserves role order, variants, manual lists and bindings", () => {
-  const { parseConfig } = require("../plugins/roles/role-settings.js")
+  const parseConfig = text=>require("../plugins/roles/role-settings.js").parseConfig(text,k=>require("../plugins/roles/locales/ru.json")[k])
   const saved = parseConfig(JSON.stringify(config))
   saved.roles[0].models.pop()
   assert.deepEqual(parseConfig(JSON.stringify(saved)), {
@@ -19,7 +19,7 @@ test("round trip preserves role order, variants, manual lists and bindings", () 
 })
 
 test("rejects ambiguous roles, broken bindings and malformed model references", () => {
-  const { parseConfig } = require("../plugins/roles/role-settings.js")
+  const parseConfig = text=>require("../plugins/roles/role-settings.js").parseConfig(text,k=>require("../plugins/roles/locales/ru.json")[k])
   for (const invalid of [
     { ...config, roles: [config.roles[0], config.roles[0]] },
     { ...config, agentRoles: { reviewer: "missing" } },
@@ -28,14 +28,14 @@ test("rejects ambiguous roles, broken bindings and malformed model references", 
 })
 
 test("rejects duplicate manual references", () => {
-  const { parseConfig } = require("../plugins/roles/role-settings.js")
+  const parseConfig = text=>require("../plugins/roles/role-settings.js").parseConfig(text,k=>require("../plugins/roles/locales/ru.json")[k])
   const role = { ...config.roles[0], models: ["a/m:High", "a/m:High"] }
   assert.throws(() => parseConfig(JSON.stringify({ ...config, roles: [role] })), /повтор/)
 })
 
 for (const field of ["fallback", "models"]) {
   test(`${field} requires a model name and a nonempty explicit variant`, () => {
-    const { parseConfig } = require("../plugins/roles/role-settings.js")
+    const parseConfig = text=>require("../plugins/roles/role-settings.js").parseConfig(text,k=>require("../plugins/roles/locales/ru.json")[k])
     const parse = refs => parseConfig(JSON.stringify({
       ...config, roles: [{ ...config.roles[0], [field]: refs }],
     }))

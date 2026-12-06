@@ -7,7 +7,7 @@ const initial = {
   agentRoles: { reviewer: "review" },
 }
 
-function fixture() {
+function fixture(locale="ru") {
   let saved = JSON.stringify(initial)
   const config = { Get: () => saved, Set: text => { saved = text } }
   const ui = {
@@ -17,7 +17,7 @@ function fixture() {
   function window() {
     let panel, entry, opened
     registerPanel({
-      GetService: () => ({ OpenPanel: id => { opened = id } }),
+      GetService: name => name==="I18n"?{T:key=>require("../plugins/roles/locales/"+locale+".json")[key]}:({ OpenPanel: id => { opened = id } }),
       CreateEditor: (text) => ({ Text: () => text, SetText: value => { text = value } }),
       AddDialog: () => ({ Refresh() {} }),
       AddPanel: spec => { panel = spec; return { Refresh() {} } },
@@ -114,3 +114,5 @@ test("reset removes only saved manual lists, including empty overrides", () => {
   assert.ok(stale.nodes().some(node => typeof node === "string" && node.includes("Настройки изменились")))
   assert.equal(store.read().roles[0].fallback[0], "new/model")
 })
+
+test("English panel keeps account and model identifiers",()=>{const view=fixture("en").window();assert.equal(view.fields("Role name")[0].Text(),"review");view.press("Save")})

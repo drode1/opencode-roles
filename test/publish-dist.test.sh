@@ -18,7 +18,7 @@ git push -q origin main
 bash scripts/publish.sh
 ref=refs/heads/opencode-dist
 first=$(git --git-dir="$sandbox/origin" rev-parse "$ref")
-diff -u <(printf '%s\n' CHANGELOG.md README.md plugins/roles/{init.js,plugin.toml,role-settings.js,settings-panel.js}) \
+diff -u <(printf '%s\n' CHANGELOG.md README.md plugins/roles/{init.js,locales/en.json,locales/ru.json,plugin.toml,role-settings.js,settings-panel.js}) \
     <(git --git-dir="$sandbox/origin" ls-tree -r --name-only "$first")
 git diff --exit-code HEAD "$first" -- README.md CHANGELOG.md plugins/roles
 bash scripts/publish.sh
