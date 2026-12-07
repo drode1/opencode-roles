@@ -19,7 +19,7 @@ function launch(saved, dialog, sessionId = "s") {
   const commands = new Map()
   const ui = {
     col: (_, children) => children, row: (_, children) => children,
-    field: props => props, button: props => props, text: text => text, divider: () => null,
+    field: props => props, button: props => props, text: text => text, divider: () => null, select: props => props,
     dragItem: (_props, children) => children, dropZone: (_props, children) => children,
   }
   let panel

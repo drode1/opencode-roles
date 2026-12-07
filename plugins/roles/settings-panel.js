@@ -46,12 +46,46 @@ function registerPanel(ctx, ui, config) {
   const open = () => layout.OpenPanel("settings")
   /** @type {Map<string | null, ReturnType<typeof createDraft>>} */
   const drafts = new Map()
+
+  /** Model entries with their effort variants, for the chain menus. */
+  function catalog() {
+    try {
+      const resource = ctx.GetService("Server").Resource("/api/model", 0, false)
+      if (resource?.status !== "ready") return []
+      const models = resource.json?.data ?? resource.json
+      if (!Array.isArray(models)) return []
+      return models
+        .filter(model => model?.type === "chat" && Array.isArray(model.variants))
+        .map(model => ({
+          base: model.providerID + "/" + model.modelID,
+          name: model.name || model.modelID,
+          provider: model.providerName || model.providerID,
+          variants: model.variants.map(variant => variant.id).filter(id => typeof id === "string"),
+        }))
+    } catch { return [] }
+  }
+
+  /** @param {ReturnType<typeof catalog>} models @param {string} value */
+  function modelOptions(models, value) {
+    const options = models.flatMap(model => [
+      { value: model.base, label: model.name + " · " + model.provider + " · " + tr("defaultEffort") },
+      ...model.variants.map(variant => ({
+        value: model.base + ":" + variant,
+        label: model.name + " · " + variant,
+      })),
+    ])
+    if (value && !options.some(option => option.value === value))
+      options.unshift({ value, label: value })
+    return options
+  }
+
   /** @param {View} view @param {string | null} sessionId @param {Contribution} surface */
   function renderEditor(view, sessionId, surface) {
-    /** @param {string} text @param {() => void} action */
-    function button(text, action) {
-      return ui.button({ text, size: "small", onPress: () => { action(); surface.Refresh() } })
+    /** @param {string} text @param {() => void} action @param {object} [props] */
+    function button(text, action, props = {}) {
+      return ui.button({ text, size: "small", onPress: () => { action(); surface.Refresh() }, ...props })
     }
+    const handler = fn => (typeof view?.Handler === "function" ? view.Handler(fn) : fn)
     /** @template T @param {T[]} items @param {number} index */
     function arrows(items, index) {
       /** @param {number} to */
@@ -59,43 +93,68 @@ function registerPanel(ctx, ui, config) {
       return [
         index > 0 && button("↑", () => move(index - 1)),
         index + 1 < items.length && button("↓", () => move(index + 1)),
-      ]
+      ].filter(Boolean)
+    }
+    const models = catalog()
+    /** Bordered table of rows. @param {unknown[]} rows */
+    function table(rows) {
+      return ui.col({ w: "full", radius: 6, clip: true, border: "border", borderWidth: 1 },
+        rows.flatMap((row, index) => index ? [ui.divider({}), row] : [row]))
     }
     /** @param {string} title @param {Editor[]} models @param {string} group */
-    function modelList(title, models, group) {
-      return ui.col({ gap: 4 }, [ui.text(title), ui.row({fill:"surface-2", px:8, py:8}, [ui.text("", {w:12}), ui.text(tr("provider"), {grow:1, weight:"semibold"}), ui.text(tr("model"), {grow:1, weight:"semibold"})]), ...models.map((editor, index) =>
-        ui.dropZone({key:group+"-"+index, group, onDrop:view.Handler(event => {
+    function modelList(title, list, group) {
+      const rows = list.map((editor, index) =>
+        ui.dropZone({key:group+"-"+index, group, onDrop:handler(event => {
           const from = Number(event.data)
-          if (!Number.isInteger(from) || from < 0 || from >= models.length || from === index) return
-          const target = models[index]
-          const [item] = models.splice(from, 1)
-          models.splice(models.indexOf(target) + (event.placement === "after" || (event.placement === "inside" && from < index) ? 1 : 0), 0, item)
+          if (!Number.isInteger(from) || from < 0 || from >= list.length || from === index) return
+          const target = list[index]
+          const [item] = list.splice(from, 1)
+          list.splice(list.indexOf(target) + (event.placement === "after" || (event.placement === "inside" && from < index) ? 1 : 0), 0, item)
           surface.Refresh()
-        })}, [ui.dragItem({group, data:String(index)}, [ui.row({ gap: 2 }, [
-          ui.text("⠿", {w:12, color:"text-weak"}),
-          ui.col({grow:1, shrink:true}, [ui.row({gap:8}, [
-            ui.text(editor.Text().split("/")[0] || "-", {grow:1, wrap:true}),
-            ui.text(editor.Text().split("/").slice(1).join("/") || "-", {grow:1, wrap:true}),
-          ]), ui.field({ editor, grow: 1, label: title, placeholder: "provider/model[:variant]" })]),
-          ...arrows(models, index), button("×", () => models.splice(index, 1)),
-        ])])])), button(tr("addModel"), () => models.push(ctx.CreateEditor(""))), ui.button({text:tr("catalog"), size:"small", onPress:async () => {
-          const entries = ctx.GetService("Models").List()
-          const value = await ctx.GetService("Dialog").SelectAsync({title:tr("catalog"), placeholder:tr("catalog"), options:entries.map(item => ({value:item.providerId+"/"+item.modelId, label:item.name, description:item.providerId+"/"+item.modelId}))})
-          if (value) {
-            if (models.length === 1 && !models[0].Text()) models[0].SetText(value)
-            else models.push(ctx.CreateEditor(value))
-          }
-          surface.Refresh()
-        }})])
+        })}, [ui.dragItem({group, data:String(index)}, [
+          ui.row({ w: "full", align: "center", gap: 8, px: 8, py: 6, fill: "surface-1" }, [
+            ui.text("⠿", { w: 12, shrink: false, color: "text-weak" }),
+            models.length
+              ? ui.select({
+                  grow: 1, value: editor.Text(), label: title,
+                  options: [{ value: "", label: tr("pickModel") }, ...modelOptions(models, editor.Text())],
+                  onChange: handler(event => { editor.SetText(event.value); surface.Refresh() }),
+                })
+              : ui.field({ editor, grow: 1, label: title, placeholder: "provider/model[:variant]" }),
+            ui.row({ gap: 2, shrink: false }, [...arrows(list, index), button("×", () => {
+              list.splice(index, 1)
+              if (group.startsWith("fallback") && !list.length) list.push(ctx.CreateEditor(""))
+            })]),
+          ]),
+        ])]))
+      return ui.col({ gap: 6 }, [
+        ui.text(title, { role: "heading", size: 12, weight: "semibold", color: "text-weak" }),
+        table(rows),
+        ui.row({ gap: 6 }, [button(tr("addModel"), () => list.push(ctx.CreateEditor("")), { icon: "plus", variant: "submit" }),
+          ui.button({text:tr("catalog"), size:"small", onPress:async () => {
+            const entries = models.length
+              ? models.flatMap(item => [{value:item.base,label:item.name+" · "+item.provider+" · "+tr("defaultEffort")},
+                  ...item.variants.map(variant => ({value:item.base+":"+variant,label:item.name+" · "+variant}))])
+              : ctx.GetService("Models").List().map(item => ({value:item.providerId+"/"+item.modelId, label:item.name, description:item.providerId+"/"+item.modelId}))
+            const value = await ctx.GetService("Dialog").SelectAsync({title:tr("catalog"), placeholder:tr("catalog"), options:entries})
+            if (value) {
+              if (list.length === 1 && !list[0].Text()) list[0].SetText(value)
+              else list.push(ctx.CreateEditor(value))
+            }
+            surface.Refresh()
+          }})]),
+      ])
     }
-    /** @param {string} title @param {Editor[]} models */
-    function linkedList(title, models) {
-      return ui.col({gap:4}, [ui.text(title), ui.row({fill:"surface-2", px:8, py:8}, [
-        ui.text(tr("provider"), {grow:1, weight:"semibold"}), ui.text(tr("model"), {grow:1, weight:"semibold"}),
-      ]), ...models.map(editor => {
-        const [provider, ...model] = editor.Text().split("/")
-        return ui.row({fill:"surface-1", px:8, py:8}, [ui.text(provider, {grow:1, wrap:true}), ui.text(model.join("/"), {grow:1, wrap:true})])
-      })])
+    /** @param {string} title @param {Editor[]} list */
+    function linkedList(title, list) {
+      return ui.col({gap:6}, [ui.text(title, { role: "heading", size: 12, weight: "semibold", color: "text-weak" }),
+        ui.row({fill:"surface-2", px:8, py:8}, [
+          ui.text(tr("provider"), {grow:1, weight:"semibold"}), ui.text(tr("model"), {grow:1, weight:"semibold"}),
+        ]),
+        ui.col({ w: "full", radius: 6, clip: true, border: "border", borderWidth: 1 }, list.map(editor => {
+          const [provider, ...model] = editor.Text().split("/")
+          return ui.row({fill:"surface-1", px:8, py:6}, [ui.text(provider, {grow:1, wrap:true}), ui.text(model.join("/"), {grow:1, wrap:true})])
+        }))])
     }
 
     let draft = drafts.get(sessionId)
@@ -115,38 +174,66 @@ function registerPanel(ctx, ui, config) {
         drafts.delete(sessionId)
       } catch (error) { current.error = String(error) }
     }
-    return ui.col({ h: "full", scrollY: true, gap: 8, pad: 8 }, [
-      ui.text(tr("settings")),
-      ...roles.map((role, index) => ui.col({ gap: 4 }, [
-        ui.text(role.name.Text(), {role:"heading", size:18, weight:"semibold"}),
-        ui.field({ editor: role.name, label: tr("roleName"), placeholder: tr("roleName") }),
-        ui.row({}, [...arrows(roles, index), button(tr("remove"), () => {
-          if (roles.some(item => item.link === role)) { current.error = tr("sourceInUse"); return }
-          roles.splice(index, 1)
-          for (let i = agents.length - 1; i >= 0; i--) if (agents[i].role === role) agents.splice(i, 1)
-        })]),
+    /** @param {DraftRole} role @param {number} index */
+    function roleBlock(role, index) {
+      const bindings = agents.filter(binding => binding.role === role)
+      return ui.col({ w: "full", gap: 8 }, [
+        ui.text(role.name.Text(), { role: "heading", size: 18, weight: "semibold" }),
+        ui.row({ w: "full", align: "center", gap: 8 }, [
+          ...arrows(roles, index),
+          ui.field({ editor: role.name, grow: 1, label: tr("roleName"), placeholder: tr("roleName") }),
+          ui.button({
+            icon: "plus", variant: "submit", size: "small", label: tr("addModel"), help: tr("addModel"),
+            onPress: handler(() => { if (!role.link) role.fallback.push(ctx.CreateEditor("")); surface.Refresh() }),
+          }),
+          ui.button({
+            icon: "trash", variant: "danger", size: "small", label: tr("remove"), help: tr("remove"),
+            onPress: handler(() => {
+              if (roles.some(item => item.link === role)) { current.error = tr("sourceInUse"); return }
+              roles.splice(index, 1)
+              for (let i = agents.length - 1; i >= 0; i--) if (agents[i].role === role) agents.splice(i, 1)
+              surface.Refresh()
+            }),
+          }),
+        ]),
         role.link ? (() => {
           let source = role.link
           while (source.link) source = source.link
-          return ui.col({gap:4}, [ui.text(tr("linkedTo", {value:role.link.name.Text()})), linkedList(tr("linkedFallback"), source.fallback),
-            ...(source.models ? [linkedList(source.models.length ? tr("manual") : tr("emptyList"), source.models)] : [ui.text(tr("inherit"))])])
-        })() : ui.col({}, [
-        modelList("Fallback", role.fallback, "fallback-"+index),
-        role.models ? modelList(role.models.length ? tr("manual") : tr("emptyList"), role.models, "manual-"+index) : ui.text(tr("inherit")),
-        role.models ? button(tr("useFallback"), () => { role.models = undefined }) :
-          button(tr("setList"), () => {
-            role.models = Array.from(new Set(role.fallback.map(model => model.Text())), model => ctx.CreateEditor(model))
-          }),
+          return ui.col({gap:6}, [ui.text(tr("linkedTo", {value:role.link.name.Text()}), { color: "text-weak", size: 13 }), linkedList(tr("linkedFallback"), source.fallback),
+            ...(source.models ? [linkedList(source.models.length ? tr("manual") : tr("emptyList"), source.models)] : [ui.text(tr("inherit"), { color: "text-weak", size: 13 })])])
+        })() : ui.col({gap:8}, [
+          modelList("Fallback", role.fallback, "fallback-"+index),
+          role.models ? modelList(role.models.length ? tr("manual") : tr("emptyList"), role.models, "manual-"+index) : ui.text(tr("inherit"), { color: "text-weak", size: 13 }),
+          ui.row({ gap: 6 }, [role.models ? button(tr("useFallback"), () => { role.models = undefined }) :
+            button(tr("setList"), () => {
+              role.models = Array.from(new Set(role.fallback.map(model => model.Text())), model => ctx.CreateEditor(model))
+            })]),
         ]),
-        ui.text(tr("roleAgents")),
-        ...agents.filter(binding => binding.role === role).map(binding => ui.row({}, [
-          ui.field({ editor: binding.agent, grow: 1, label: tr("agentName"), placeholder: tr("agentName") }),
-          button(tr("unlink"), () => agents.splice(agents.indexOf(binding), 1)),
-        ])),
-        button(tr("link"), () => agents.push({ agent: ctx.CreateEditor(""), role })),
+        ui.col({ gap: 6 }, [
+          ui.text(tr("roleAgents"), { role: "heading", size: 12, weight: "semibold", color: "text-weak" }),
+          bindings.length > 0 && table(bindings.map(binding => ui.row({ w: "full", align: "center", gap: 8, px: 8, py: 6, fill: "surface-1" }, [
+            ui.field({ editor: binding.agent, grow: 1, label: tr("agentName"), placeholder: tr("agentName") }),
+            ui.select({
+              w: 150, shrink: false, label: tr("roleAgents"),
+              value: String(roles.indexOf(binding.role)),
+              options: roles.map((item, at) => ({ value: String(at), label: item.name.Text() || tr("roleName") })),
+              onChange: handler(event => {
+                const target = roles[Number(event.value)]
+                if (target) binding.role = target
+                surface.Refresh()
+              }),
+            }),
+            button(tr("unlink"), () => agents.splice(agents.indexOf(binding), 1)),
+          ]))),
+          button(tr("link"), () => agents.push({ agent: ctx.CreateEditor(""), role }), { icon: "plus" }),
+        ]),
         ui.divider({}),
-      ])),
-      button(tr("add"), () => roles.push(current.editRole({ name: "", fallback: [""] }))),
+      ])
+    }
+    return ui.col({ h: "full", scrollY: true, gap: 16, pad: 12 }, [
+      ui.text(tr("settings"), { role: "heading", size: 18, weight: "semibold" }),
+      ...roles.map(roleBlock),
+      button(tr("add"), () => roles.push(current.editRole({ name: "", fallback: [""] })), { icon: "plus", variant: "submit" }),
       ...roles.map(role => button(tr("linkRole", {value:role.name.Text()}), () => {
         const linked = current.editRole({name:"", sourceRole:role.name.Text()})
         linked.link = role
@@ -158,7 +245,10 @@ function registerPanel(ctx, ui, config) {
         for (const role of saved.roles) delete role.models
         return JSON.stringify(saved)
       })),
-      ui.row({}, [button(tr("save"), () => persist(current.serialize)), button(tr("cancel"), () => drafts.delete(sessionId))]),
+      ui.row({ gap: 8, justify: "end" }, [
+        button(tr("save"), () => persist(current.serialize), { variant: "submit" }),
+        button(tr("cancel"), () => drafts.delete(sessionId), { variant: "outline" }),
+      ]),
     ])
   }
 

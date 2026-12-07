@@ -39,5 +39,7 @@
   "invalidName": "Each role needs a unique non-empty name.",
   "chain": "Check chains for {{value}}: use provider/model[:variant] and a non-empty fallback.",
   "duplicateModel": "Duplicate model in the manual list for {{value}}.",
-  "binding": "Check the binding for agent {{value}}."
+  "binding": "Check the binding for agent {{value}}.",
+  "defaultEffort": "default",
+  "pickModel": "Choose a model"
 }

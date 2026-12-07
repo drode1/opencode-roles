@@ -12,7 +12,7 @@ function fixture(locale="ru") {
   const config = { Get: () => saved, Set: text => { saved = text } }
   const ui = {
     col: (props, children) => Object.assign(children, { props }), row: (_, children) => children,
-    field: props => props, button: props => props, text: text => text, divider: () => null,
+    field: props => props, button: props => props, text: text => text, divider: () => null, select: props => props,
     dragItem: (props, children) => [props, children], dropZone: (props, children) => [props, children],
   }
   function window() {
@@ -87,7 +87,7 @@ test("linked role follows a renamed source and prevents its deletion", () => {
   view.press("Привязать к роли: review")
   view.fields("Имя роли")[2].SetText("linked")
   view.fields("Имя роли")[0].SetText("renamed")
-  view.press("Удалить роль", 0)
+  view.nodes().filter(node => node?.label === "Удалить роль")[0].onPress()
   view.press("Сохранить")
   assert.equal(store.read().roles[2].sourceRole, "renamed")
   assert.equal(store.read().roles[0].name, "renamed")
