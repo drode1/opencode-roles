@@ -20,6 +20,7 @@ function launch(saved, dialog, sessionId = "s") {
   const ui = {
     col: (_, children) => children, row: (_, children) => children,
     field: props => props, button: props => props, text: text => text, divider: () => null,
+    dragItem: (_props, children) => children, dropZone: (_props, children) => children,
   }
   let panel
   const module = { exports: {} }
@@ -76,6 +77,17 @@ test("settings and session selection survive restart without changing the chain"
   assert.deepEqual([...saved], [["config", JSON.stringify(config)], ["selection:s", "review"]])
 })
 
+test("session role selection shows live source manual list without changing model", async () => {
+  const linked = { roles: [config.roles[0], { name:"linked", sourceRole:"fix" }], agentRoles:{} }
+  const saved = new Map([["config", JSON.stringify(linked)]])
+  const commands = launch(saved, { SelectAsync({options}) {
+    assert.equal(options[2].description, "a/m:low, a/m:High")
+    return "linked"
+  } })
+  await commands.get("role")()
+  assert.equal(saved.get("selection:s"), "linked")
+})
+
 test("cancel leaves empty stores untouched", async () => {
   const saved = new Map()
   const commands = launch(saved, { SelectAsync: ({options}) => { assert.ok(options.some(row => row.value === "configured")); return null } })
@@ -88,7 +100,7 @@ test("before session selection /roles opens the editor and persists a reordered 
   const saved = new Map([["config", JSON.stringify(config)]])
   const dialog = { Open(id) { assert.equal(id, this.spec.id); this.opened = true } }
   const commands = launch(saved, dialog, null)
-  const nodes = () => dialog.spec.render({}, {}).flat(Infinity)
+  const nodes = () => dialog.spec.render({Handler: fn => fn}, {}).flat(Infinity)
   commands.get("roles")()
   assert.equal(dialog.opened, true)
   nodes().filter(n => n?.text === "↑")[1].onPress()
