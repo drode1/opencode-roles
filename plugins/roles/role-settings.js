@@ -1,4 +1,4 @@
-/** @typedef {{name: string, fallback: string[], models?: string[]}} Role */
+/** @typedef {{name: string, fallback?: string[], models?: string[], sourceRole?: string}} Role */
 /** @typedef {{roles: Role[], agentRoles: Record<string, string>}} RoleConfig */
 
 /** @param {unknown} value */
@@ -20,8 +20,11 @@ function parseConfig(text,tr=(key)=>key) {
         role.name !== role.name.trim() || names.has(role.name)) {
       throw new Error(tr("invalidName"))
     }
-    if (!validList(role.fallback) || !role.fallback.length ||
-        (role.models !== undefined && !validList(role.models))) {
+    if (role.sourceRole !== undefined && (typeof role.sourceRole !== "string" || !role.sourceRole || role.fallback !== undefined || role.models !== undefined)) {
+      throw new Error(tr("roleSource",{value:role.name}))
+    }
+    if (role.sourceRole === undefined && (!validList(role.fallback) || !role.fallback.length ||
+        (role.models !== undefined && !validList(role.models)))) {
       throw new Error(tr("chain",{value:role.name}))
     }
     if (role.models && new Set(role.models).size !== role.models.length) {
@@ -29,10 +32,25 @@ function parseConfig(text,tr=(key)=>key) {
     }
     names.add(role.name)
   }
+  for (const role of config.roles) resolveRole(config, role.name, tr)
   for (const [agent, role] of Object.entries(config.agentRoles)) {
     if (!agent.trim() || !names.has(role)) throw new Error(tr("binding",{value:agent}))
   }
   return config
 }
 
-module.exports = { parseConfig }
+/** @param {RoleConfig} config @param {string} name @param {(key:string,args?:Record<string,string>)=>string} [tr] @returns {Role} */
+function resolveRole(config, name, tr=(key)=>key) {
+  const visited = new Set()
+  let role = config.roles.find(item => item.name === name)
+  while (role?.sourceRole !== undefined) {
+    if (visited.has(role.name)) throw new Error(tr("roleSource", {value:name}))
+    visited.add(role.name)
+    const source = role.sourceRole
+    role = config.roles.find(item => item.name === source)
+  }
+  if (!role) throw new Error(tr("roleSource", {value:name}))
+  return role
+}
+
+module.exports = { parseConfig, resolveRole }
