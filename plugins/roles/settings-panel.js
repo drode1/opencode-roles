@@ -183,7 +183,7 @@ function registerPanel(ctx, ui, config) {
           ...arrows(roles, index),
           ui.field({ editor: role.name, grow: 1, label: tr("roleName"), placeholder: tr("roleName") }),
           ui.button({
-            icon: "plus", variant: "submit", size: "small", label: tr("addModel"), help: tr("addModel"),
+            icon: "plus", variant: "submit", size: "small", w: 32, label: tr("addModel"), help: tr("addModel"),
             onPress: handler(() => { if (!role.link) role.fallback.push(ctx.CreateEditor("")); surface.Refresh() }),
           }),
           ui.button({
