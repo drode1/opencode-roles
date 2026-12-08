@@ -492,9 +492,8 @@ export default {
         const model = await chooseRole(sessionID, directive.role)
         if (!model) throw new Error("No available model for @" + directive.role)
         const current = await ctx.session.get({ sessionID })
-        const previousModel = current.model ?? (current.agent
-          ? (await ctx.agent.get({ agentID: current.agent })).data.model
-          : undefined)
+        const agentID = current.agent ?? "build"
+        const previousModel = current.model ?? (await ctx.agent.get({ agentID })).data.model
         if (!previousModel) throw new Error("Cannot read the current model for @" + directive.role)
         const previous = await ctx.storage.get(sessionID)
         const marker: OneShot = {
