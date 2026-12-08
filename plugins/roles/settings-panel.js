@@ -47,25 +47,33 @@ function registerPanel(ctx, ui, config) {
   /** @type {Map<string | null, ReturnType<typeof createDraft>>} */
   const drafts = new Map()
 
-  /** Model entries with their effort variants, for the chain menus. */
+  /** @typedef {{base:string,name:string,provider:string,variants:string[]}} CatalogModel */
+  /** @returns {CatalogModel[]} */
   function catalog() {
     try {
       const resource = ctx.GetService("Server").Resource("/api/model", 0, false)
       if (resource?.status !== "ready") return []
       const models = resource.json?.data ?? resource.json
       if (!Array.isArray(models)) return []
-      return models
-        .filter(model => model?.type === "chat" && Array.isArray(model.variants))
-        .map(model => ({
-          base: model.providerID + "/" + model.modelID,
-          name: model.name || model.modelID,
-          provider: model.providerName || model.providerID,
-          variants: model.variants.map(variant => variant.id).filter(id => typeof id === "string"),
-        }))
+      /** @type {CatalogModel[]} */
+      const result = []
+      for (const model of models) {
+        if (model?.type !== "chat" || !Array.isArray(model.variants)) continue
+        /** @type {string[]} */
+        const variants = []
+        for (const variant of model.variants) if (typeof variant.id === "string") variants.push(variant.id)
+        result.push({
+          base: String(model.providerID) + "/" + String(model.modelID),
+          name: String(model.name || model.modelID),
+          provider: String(model.providerName || model.providerID),
+          variants,
+        })
+      }
+      return result
     } catch { return [] }
   }
 
-  /** @param {ReturnType<typeof catalog>} models @param {string} value */
+  /** @param {CatalogModel[]} models @param {string} value */
   function modelOptions(models, value) {
     const options = models.flatMap(model => [
       { value: model.base, label: model.name + " · " + model.provider + " · " + tr("defaultEffort") },
@@ -79,12 +87,13 @@ function registerPanel(ctx, ui, config) {
     return options
   }
 
-  /** @param {View} view @param {string | null} sessionId @param {Contribution} surface */
+  /** @param {View} view @param {string | null} sessionId @param {{Refresh:()=>void}} surface */
   function renderEditor(view, sessionId, surface) {
     /** @param {string} text @param {() => void} action @param {object} [props] */
     function button(text, action, props = {}) {
       return ui.button({ text, size: "small", onPress: () => { action(); surface.Refresh() }, ...props })
     }
+    /** @param {(event: UiEvent) => void} fn @returns {UiHandler} */
     const handler = fn => (typeof view?.Handler === "function" ? view.Handler(fn) : fn)
     /** @template T @param {T[]} items @param {number} index */
     function arrows(items, index) {
@@ -96,12 +105,12 @@ function registerPanel(ctx, ui, config) {
       ].filter(Boolean)
     }
     const models = catalog()
-    /** Bordered table of rows. @param {unknown[]} rows */
+    /** Bordered table of rows. @param {UiNode[]} rows */
     function table(rows) {
-      return ui.col({ w: "full", radius: 6, clip: true, border: "border", borderWidth: 1 },
+      return ui.col({ w: "full", radius: 6, clip: true, border: "border-weak", borderWidth: 1 },
         rows.flatMap((row, index) => index ? [ui.divider({}), row] : [row]))
     }
-    /** @param {string} title @param {Editor[]} models @param {string} group */
+    /** @param {string} title @param {Editor[]} list @param {string} group */
     function modelList(title, list, group) {
       const rows = list.map((editor, index) =>
         ui.dropZone({key:group+"-"+index, group, onDrop:handler(event => {
@@ -118,7 +127,7 @@ function registerPanel(ctx, ui, config) {
               ? ui.select({
                   grow: 1, value: editor.Text(), label: title,
                   options: [{ value: "", label: tr("pickModel") }, ...modelOptions(models, editor.Text())],
-                  onChange: handler(event => { editor.SetText(event.value); surface.Refresh() }),
+                  onChange: handler(event => { if (event.value !== undefined) editor.SetText(event.value); surface.Refresh() }),
                 })
               : ui.field({ editor, grow: 1, label: title, placeholder: "provider/model[:variant]" }),
             ui.row({ gap: 2, shrink: false }, [...arrows(list, index), button("×", () => {
@@ -134,8 +143,8 @@ function registerPanel(ctx, ui, config) {
           ui.button({text:tr("catalog"), size:"small", onPress:async () => {
             const entries = models.length
               ? models.flatMap(item => [{value:item.base,label:item.name+" · "+item.provider+" · "+tr("defaultEffort")},
-                  ...item.variants.map(variant => ({value:item.base+":"+variant,label:item.name+" · "+variant}))])
-              : ctx.GetService("Models").List().map(item => ({value:item.providerId+"/"+item.modelId, label:item.name, description:item.providerId+"/"+item.modelId}))
+                  ...item.variants.map(/** @param {string} variant */ variant => ({value:item.base+":"+variant,label:item.name+" · "+variant}))])
+              : ctx.GetService("Models").List().map((/** @type {any} */ item) => ({value:item.providerId+"/"+item.modelId, label:item.name, description:item.providerId+"/"+item.modelId}))
             const value = await ctx.GetService("Dialog").SelectAsync({title:tr("catalog"), placeholder:tr("catalog"), options:entries})
             if (value) {
               if (list.length === 1 && !list[0].Text()) list[0].SetText(value)
@@ -151,7 +160,7 @@ function registerPanel(ctx, ui, config) {
         ui.row({fill:"surface-2", px:8, py:8}, [
           ui.text(tr("provider"), {grow:1, weight:"semibold"}), ui.text(tr("model"), {grow:1, weight:"semibold"}),
         ]),
-        ui.col({ w: "full", radius: 6, clip: true, border: "border", borderWidth: 1 }, list.map(editor => {
+        ui.col({ w: "full", radius: 6, clip: true, border: "border-weak", borderWidth: 1 }, list.map(editor => {
           const [provider, ...model] = editor.Text().split("/")
           return ui.row({fill:"surface-1", px:8, py:6}, [ui.text(provider, {grow:1, wrap:true}), ui.text(model.join("/"), {grow:1, wrap:true})])
         }))])
@@ -215,10 +224,10 @@ function registerPanel(ctx, ui, config) {
             ui.field({ editor: binding.agent, grow: 1, label: tr("agentName"), placeholder: tr("agentName") }),
             ui.select({
               w: 150, shrink: false, label: tr("roleAgents"),
-              value: String(roles.indexOf(binding.role)),
+              value: String(binding.role ? roles.indexOf(binding.role) : -1),
               options: roles.map((item, at) => ({ value: String(at), label: item.name.Text() || tr("roleName") })),
               onChange: handler(event => {
-                const target = roles[Number(event.value)]
+                const target = event.value === undefined ? undefined : roles[Number(event.value)]
                 if (target) binding.role = target
                 surface.Refresh()
               }),
