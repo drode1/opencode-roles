@@ -483,6 +483,7 @@ export default {
         if (idle(session)) await restoreLocked(sessionID)
       }
       if (directive && "role" in directive) {
+        try {
         const task = directive.task
         if (!task.trim()) {
           throw new Error("Missing task after @" + directive.role + ". Use /role " + directive.role + " to switch persistently.")
@@ -508,6 +509,10 @@ export default {
         event.prompt.text = task
         pending.delete(sessionID)
         return
+        } catch (error) {
+          console.warn("opencode-roles: @role failed", error instanceof Error ? error.message : error)
+          throw error
+        }
       }
       if (directive && "text" in directive) event.prompt.text = directive.text
 
