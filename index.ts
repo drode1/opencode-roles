@@ -24,12 +24,26 @@ interface Session {
   time: { busy?: number | Date; idle?: number | Date }
 }
 
+interface OneShot {
+  previous: Selection | null
+  previousModel: Model
+  role: string
+}
+
 interface Selection {
   role: string
   agent?: string
   model?: string
   primary?: Model
   cooldowns?: Record<string, number>
+  oneShot?: OneShot
+}
+
+type PromptEvent = {
+  sessionID: string
+  prompt: { text?: string }
+  metadata?: Record<string, unknown>
+  delivery?: "steer" | "queue"
 }
 
 interface Failed {
@@ -125,6 +139,21 @@ function idle(session: Session): boolean {
   return session.time.busy === undefined || Number(session.time.busy) <= Number(session.time.idle)
 }
 
+type Directive =
+  | { role: string; task: string }
+  | { text: string }
+  | undefined
+
+function roleDirective(text: string, hasRole: (name: string) => boolean): Directive {
+  if (text.startsWith("\\@")) {
+    const escaped = /^\\@([A-Za-z0-9-]+)/.exec(text)
+    return escaped && hasRole(escaped[1]) ? { text: text.slice(1) } : undefined
+  }
+  const match = /^@([A-Za-z0-9-]+)(?=\s|$)/.exec(text)
+  if (!match || !hasRole(match[1])) return
+  return { role: match[1], task: text.slice(match[0].length).replace(/^(?:[ \t]|\r?\n)/, "") }
+}
+
 function sessionModelReference(model?: string) {
   if (!model) return
   return parseModel(model.includes("#") ? model : `${model}#`)?.reference
@@ -175,14 +204,65 @@ export default {
     const select = await loadSelector()
     const active = new Map<string, Model>()
     const pending = new Map<string, Failed>()
+    const locks = new Map<string, Promise<unknown>>()
     const controller = new AbortController()
     const accountOrder = ctx.options.codexAccountOrder
     const forgetAccount = accountOrder?.length ? await setupCodexAccounts(ctx, accountOrder) : undefined
 
-    async function apply(sessionID: string, model: Model, state: Omit<Selection, "model">) {
+    function locked<T>(sessionID: string, task: () => Promise<T>): Promise<T> {
+      const previous = locks.get(sessionID) ?? Promise.resolve()
+      const next = previous.catch(() => {}).then(task)
+      locks.set(sessionID, next)
+      void next.finally(() => {
+        if (locks.get(sessionID) === next) locks.delete(sessionID)
+      }).catch(() => {})
+      return next
+    }
+
+    async function apply(
+      sessionID: string,
+      model: Model,
+      state: Omit<Selection, "model">,
+      keepOneShot = false,
+    ) {
+      const existing = await ctx.storage.get(sessionID)
       await ctx.session.switchModel({ sessionID, model })
-      await ctx.storage.set(sessionID, { ...state, model: modelRef(model) })
+      await ctx.storage.set(sessionID, {
+        ...state,
+        ...(keepOneShot && existing?.oneShot ? { oneShot: existing.oneShot } : {}),
+        model: modelRef(model),
+      })
       await roleRpc.events.emit("selectionChanged", { sessionID })
+    }
+
+    async function restoreLocked(sessionID: string) {
+      const bound = await ctx.storage.get(sessionID)
+      const shot = bound?.oneShot
+      if (!bound || !shot) return
+      const session = await ctx.session.get({ sessionID })
+      if (!idle(session)) return
+      if (!session.model || modelRef(session.model) !== modelRef(shot.previousModel)) {
+        await ctx.session.switchModel({ sessionID, model: shot.previousModel })
+      }
+      if (shot.previous) await ctx.storage.set(sessionID, shot.previous)
+      else await ctx.storage.remove(sessionID)
+      await roleRpc.events.emit("selectionChanged", { sessionID })
+    }
+
+    async function chooseRole(sessionID: string, role: string, requested?: string) {
+      await roleSettings.refresh()
+      if (!roleSettings.has(role)) throw new Error("Unknown role: " + role)
+      if (!idle(await ctx.session.get({ sessionID }))) throw new Error("Wait for the current turn before changing role")
+      let chain = roleSettings.available(role)
+      if (!chain?.length) throw new Error("No available model for @" + role)
+      const mode = chain === roleSettings.configuredChain(role) ? "first" : "first-catalog"
+      if (requested) {
+        if (!chain.includes(requested)) throw new Error(requested + " is not available for @" + role)
+        chain = [requested]
+      }
+      const model = await select(ctx, chain, [mode])
+      if (!model) throw new Error("No available model for @" + role)
+      return model
     }
 
     async function selectRole(sessionID: string, role: string, requested?: string) {
@@ -395,7 +475,47 @@ export default {
       },
     }))
 
-    await ctx.session.hook("prompt", async ({ sessionID }) => {
+    async function promptHook(event: PromptEvent) {
+      const sessionID = event.sessionID
+      const directive = roleDirective(event.prompt?.text ?? "", (name) => roleSettings.has(name))
+      const existing = await ctx.storage.get(sessionID)
+      if (existing?.oneShot) {
+        const session = await ctx.session.get({ sessionID })
+        if (idle(session)) await restoreLocked(sessionID)
+      }
+      if (directive && "role" in directive) {
+        const task = directive.task
+        const session = await ctx.session.get({ sessionID })
+        if (!idle(session)) {
+          throw new Error("Cannot use @" + directive.role + " while the session is busy. Wait for the current turn to finish.")
+        }
+        if (!task.trim()) {
+          throw new Error("Missing task after @" + directive.role + ". Use /role " + directive.role + " to switch persistently.")
+        }
+        const model = await chooseRole(sessionID, directive.role)
+        if (!model) throw new Error("No available model for @" + directive.role)
+        const current = await ctx.session.get({ sessionID })
+        if (!current.model) throw new Error("Cannot read the current model for @" + directive.role)
+        const previous = await ctx.storage.get(sessionID)
+        const marker: OneShot = {
+          previous: previous ?? null,
+          previousModel: { ...current.model },
+          role: directive.role,
+        }
+        await ctx.storage.set(sessionID, { role: directive.role, model: modelRef(model), oneShot: marker })
+        try {
+          await ctx.session.switchModel({ sessionID, model })
+        } catch (error) {
+          if (marker.previous) await ctx.storage.set(sessionID, marker.previous)
+          else await ctx.storage.remove(sessionID)
+          throw error
+        }
+        event.prompt.text = task
+        pending.delete(sessionID)
+        return
+      }
+      if (directive && "text" in directive) event.prompt.text = directive.text
+
       const failure = pending.get(sessionID)
       pending.delete(sessionID)
       try {
@@ -468,17 +588,27 @@ export default {
         if (await unchanged()) {
           await apply(sessionID, next, {
             role, ...(bound?.agent ? { agent: bound.agent } : {}), ...(primary ? { primary } : {}), cooldowns,
-          })
+          }, true)
         }
       } catch (error) {
         console.warn("opencode-roles: fallback skipped", error instanceof Error ? error.message : error)
       }
-    })
+    }
+
+    await ctx.session.hook("prompt", (event) => locked(event.sessionID, () => promptHook(event)))
 
     void (async () => {
       for await (const event of ctx.event.subscribe({ types: eventTypes, signal: controller.signal })) {
         const { sessionID, model, error } = event.data
         if (event.type !== "session.step.started") forgetAccount?.(sessionID)
+        if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed"
+          || event.type === "session.execution.interrupted") {
+          const bound = await ctx.storage.get(sessionID)
+          if (bound?.oneShot) {
+            await locked(sessionID, () => restoreLocked(sessionID))
+            pending.delete(sessionID)
+          }
+        }
         if (!roleSettings.fallbackEnabled()) continue
         if (event.type === "session.step.started") {
           if (model && event.location?.directory === ctx.location.directory) active.set(sessionID, model)
