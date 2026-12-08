@@ -252,7 +252,6 @@ export default {
     async function chooseRole(sessionID: string, role: string, requested?: string) {
       await roleSettings.refresh()
       if (!roleSettings.has(role)) throw new Error("Unknown role: " + role)
-      if (!idle(await ctx.session.get({ sessionID }))) throw new Error("Wait for the current turn before changing role")
       let chain = roleSettings.available(role)
       if (!chain?.length) throw new Error("No available model for @" + role)
       const mode = chain === roleSettings.configuredChain(role) ? "first" : "first-catalog"
@@ -485,10 +484,6 @@ export default {
       }
       if (directive && "role" in directive) {
         const task = directive.task
-        const session = await ctx.session.get({ sessionID })
-        if (!idle(session)) {
-          throw new Error("Cannot use @" + directive.role + " while the session is busy. Wait for the current turn to finish.")
-        }
         if (!task.trim()) {
           throw new Error("Missing task after @" + directive.role + ". Use /role " + directive.role + " to switch persistently.")
         }
