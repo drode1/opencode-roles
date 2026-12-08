@@ -10,7 +10,6 @@
     "build": "bash scripts/build.sh",
     "test": "node --test test/rune-*.test.cjs && bash test/publish-dist.test.sh",
     "lint": "deno lint --rules-exclude=no-commonjs plugins/roles test/rune-*.test.cjs",
-    "typecheck": "bash scripts/build.sh --typecheck",
-    "build:server": "bash scripts/build-server.sh"
+    "typecheck": "bash scripts/build.sh --typecheck"
   }
 }
