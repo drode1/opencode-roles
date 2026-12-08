@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "allowJs": true,
+    "checkJs": true,
+    "strict": true,
+    "noEmit": true,
+    "lib": [
+      "ES2022"
+    ],
+    "types": [],
+    "paths": {
+      "@opencode/ui": ["./plugins/types/ui.d.ts"],
+      "@opencode/plugin": [
+        "./plugins/types/plugin.d.ts"
+      ]
+    }
+  },
+  "include": [
+    "plugins/**/*.js",
+    "plugins/**/*.d.ts"
+  ]
+}
