@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises"
+import { appendFile, readFile } from "node:fs/promises"
 import { setupCodexAccounts, type CodexRoutingContext } from "./codex-accounts.js"
 import { longerDelay } from "./quota-reset.js"
 import { RoleSettings, RoleSettingsError, catalogKey, parseModel } from "./role-settings.js"
@@ -475,6 +475,7 @@ export default {
     }))
 
     async function promptHook(event: PromptEvent) {
+      await appendFile("/tmp/roles-debug.log", JSON.stringify({ text: event.prompt?.text }) + "\n").catch(() => {})
       const sessionID = event.sessionID
       const directive = roleDirective(event.prompt?.text ?? "", (name) => roleSettings.has(name))
       const existing = await ctx.storage.get(sessionID)
@@ -510,7 +511,7 @@ export default {
         pending.delete(sessionID)
         return
         } catch (error) {
-          console.warn("opencode-roles: @role failed", error instanceof Error ? error.message : error)
+          await appendFile("/tmp/roles-debug.log", "error: " + (error instanceof Error ? error.stack : String(error)) + "\n").catch(() => {})
           throw error
         }
       }
