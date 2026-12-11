@@ -8,8 +8,15 @@
   ],
   "scripts": {
     "build": "bash scripts/build.sh",
-    "test": "node --test test/rune-*.test.cjs && bash test/publish-dist.test.sh",
-    "lint": "deno lint --rules-exclude=no-commonjs plugins/roles test/rune-*.test.cjs",
-    "typecheck": "bash scripts/build.sh --typecheck"
+    "test": "node --test test/rune-*.test.cjs test/version-manifest.test.cjs",
+    "lint": "deno lint --rules-exclude=no-commonjs plugins/roles test/rune-*.test.cjs test/version-manifest.test.cjs",
+    "typecheck": "bash scripts/build.sh --typecheck",
+    "version:check": "bash .deploy/validate-versions.sh",
+    "version:bump": "bash .deploy/bump-version.sh",
+    "check": "npm run lint --if-present && npm run typecheck --if-present && npm run build --if-present && npm test && npm run version:check --if-present"
+  },
+  "devDependencies": {
+    "deno": "2.5.6",
+    "typescript": "5.9.3"
   }
 }
