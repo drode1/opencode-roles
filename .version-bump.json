@@ -1,0 +1,20 @@
+{
+  "version": "0.2.0",
+  "files": [
+    {
+      "path": "package.json",
+      "field": "version"
+    },
+    {
+      "path": "package-lock.json",
+      "field": "version"
+    },
+    {
+      "path": "package-lock.json",
+      "field": "packages[\"\"].version"
+    }
+  ],
+  "artifacts": [
+    "dist"
+  ]
+}

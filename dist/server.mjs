@@ -1,8 +1,8 @@
 // @bun
-// index.ts
+// src/index.ts
 import { readFile } from "fs/promises";
 
-// codex-accounts.ts
+// src/codex-accounts.ts
 var quotaErrors = new Set(["provider.quota", "provider.chatgpt-limit", "provider.chatgpt-workspace-limit"]);
 var quotaCodes = new Set(["usage_limit_reached", "rate_limit_exceeded", "insufficient_quota"]);
 var headers = ["authorization", "chatgpt-account-id"];
@@ -216,7 +216,7 @@ async function setupCodexAccounts(ctx, order) {
   };
 }
 
-// quota-reset.ts
+// src/quota-reset.ts
 var quotaErrors2 = new Set([
   "provider.quota",
   "provider.free-limit",
@@ -262,7 +262,7 @@ function longerDelay(error, now = Date.now()) {
   return Math.max(reported, reset);
 }
 
-// role-settings.ts
+// src/role-settings.ts
 var ROLE_SETTINGS_KEY = "role-settings";
 var defaultFallback = { enabled: true, revert: "cooldown-expiry" };
 
@@ -542,8 +542,7 @@ class RoleSettings {
   }
 }
 
-// rpc.ts
-import { Rpc } from "@opencode/plugin/rpc";
+// src/rpc.ts
 var ModelRef = { type: "string" };
 var Role = {
   type: "object",
@@ -600,7 +599,7 @@ var ErrorData = {
   required: ["message"],
   additionalProperties: false
 };
-var RoleSettingsRpc = Rpc.define({
+var roleSettingsRpcDefinition = {
   id: "local.opencode-roles.settings",
   methods: {
     overview: {
@@ -692,9 +691,13 @@ var RoleSettingsRpc = Rpc.define({
       }
     }
   }
-});
+};
+async function createRoleSettingsRpc() {
+  const { Rpc } = await import("@opencode/plugin/rpc");
+  return Rpc.define(roleSettingsRpcDefinition);
+}
 
-// index.ts
+// src/index.ts
 class SelectionError extends Error {
   code;
   constructor(code, message) {
@@ -783,7 +786,7 @@ ${catalog.join(`
     return { providerID: selector.slice(0, slash), id: selector.slice(slash + 1), ...variant ? { variant } : {} };
   };
 }
-var opencode_roles_default = {
+var src_default = {
   id: "local.opencode-roles",
   async setup(ctx) {
     const configuredRoles = ctx.options.roles ?? {};
@@ -944,7 +947,7 @@ var opencode_roles_default = {
       }
       return { notice: `Saved @${role} availability. Configured fallback was not changed.${current}` };
     }
-    const roleRpc = await ctx.rpc.register(RoleSettingsRpc, {
+    const roleRpc = await ctx.rpc.register(await createRoleSettingsRpc(), {
       overview: async (input) => {
         await roleSettings.refresh();
         return snapshot(input.sessionID);
@@ -1218,5 +1221,5 @@ var opencode_roles_default = {
   }
 };
 export {
-  opencode_roles_default as default
+  src_default as default
 };

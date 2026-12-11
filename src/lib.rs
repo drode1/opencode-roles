@@ -296,4 +296,23 @@ mod tests {
             Ok(None)
         );
     }
+
+    #[test]
+    fn role_chain_selects_primary_then_falls_back_in_order() {
+        let role_chain =
+            "openai-codex/primary:high\nopenai-codex/backup:medium\n\nopenai\tprimary\thigh\nopenai\tbackup\tmedium";
+
+        assert_eq!(
+            choose("first", role_chain),
+            Ok(Model::parse("openai/primary#high", '#'))
+        );
+        assert_eq!(
+            choose(
+                "next\nopenai/primary#high\nprovider.rate-limit",
+                role_chain
+            ),
+            Ok(Model::parse("openai/backup#medium", '#'))
+        );
+    }
+
 }

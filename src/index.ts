@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises"
 import { setupCodexAccounts, type CodexRoutingContext } from "./codex-accounts.js"
 import { longerDelay } from "./quota-reset.js"
 import { RoleSettings, RoleSettingsError, catalogKey, parseModel } from "./role-settings.js"
-import { RoleSettingsRpc } from "./rpc.js"
+import { createRoleSettingsRpc } from "./rpc.js"
 
 interface Model {
   providerID: string
@@ -363,7 +363,7 @@ export default {
     }
 
     // Settings changes affect later explicit selection only. Fallback and automatic agent roles use the configured chain.
-    const roleRpc = await ctx.rpc.register(RoleSettingsRpc, {
+    const roleRpc = await ctx.rpc.register(await createRoleSettingsRpc(), {
       overview: async (input) => {
         await roleSettings.refresh()
         return snapshot((input as { sessionID?: string }).sessionID)

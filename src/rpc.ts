@@ -1,5 +1,3 @@
-import { Rpc } from "@opencode/plugin/rpc"
-
 const ModelRef = { type: "string" } as const
 
 const Role = {
@@ -63,7 +61,7 @@ const ErrorData = {
   additionalProperties: false,
 } as const
 
-export const RoleSettingsRpc = Rpc.define({
+const roleSettingsRpcDefinition = {
   id: "local.opencode-roles.settings",
   methods: {
     overview: {
@@ -155,4 +153,9 @@ export const RoleSettingsRpc = Rpc.define({
       },
     },
   },
-})
+} as const
+
+export async function createRoleSettingsRpc() {
+  const { Rpc } = await import("@opencode/plugin/rpc")
+  return Rpc.define(roleSettingsRpcDefinition)
+}

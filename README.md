@@ -10,10 +10,19 @@
 - возвращать прежнюю модель после ответа;
 - переключаться по резервной цепочке при ошибке провайдера.
 
-Установка: пакет подключается в `plugins` файла `opencode.json` по точному коммиту. Пакету нужен `@opencode/plugin/rpc` из runtime OpenCode; он не входит в зависимости.
-
-Сборка:
+Установка: указывайте в `plugins` файла `opencode.json` точный тег `vX.Y.Z`, например `git+https://github.com/drode1/opencode-roles-server.git#v0.2.1`. Перед обновлением сверьте опубликованный тег и исходный SHA:
 
 ```sh
-bash scripts/build.sh
+git ls-remote origin 'refs/tags/vX.Y.Z' 'refs/tags/vX.Y.Z^{}'
+git fetch --no-tags origin vX.Y.Z
+git show -s --format='%H %P' FETCH_HEAD
+```
+
+Для аннотированного тега запись `^{}` — SHA релизного коммита, а его родитель — проверенный исходный коммит. Не используйте ветку `opencode-dist`. Пакету нужен `@opencode/plugin/rpc` из runtime OpenCode; он не входит в зависимости.
+
+Сборка и проверки:
+
+```sh
+npm ci
+npm run check
 ```
