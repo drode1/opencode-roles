@@ -515,15 +515,20 @@ export default {
 
       const failure = pending.get(sessionID)
       pending.delete(sessionID)
+      await fallbackLocked(sessionID, failure, true)
+    }
+
+    // Returns false when the decision must wait for the next user prompt.
+    async function fallbackLocked(sessionID: string, failure: Failed | undefined, prompt: boolean): Promise<boolean> {
       try {
         const bound = await ctx.storage.get(sessionID) as Selection | undefined
-        if (bound?.role === "off") return
+        if (bound?.role === "off") return true
         const fallback = roleSettings.fallbackEnabled()
         const revert = fallback && roleSettings.fallbackRevert() !== "never" ? bound?.primary : undefined
-        if (!agentRoles.size && !failure && !revert) return
+        if (!agentRoles.size && !failure && !revert) return true
 
         const session = await ctx.session.get({ sessionID })
-        if (!idle(session)) return
+        if (!idle(session)) return false
         const currentModel = session.model && modelRef(session.model)
         async function unchanged() {
           const [latest, latestBound] = await Promise.all([ctx.session.get({ sessionID }), ctx.storage.get(sessionID)])
@@ -536,24 +541,27 @@ export default {
         const agent = session.agent
         const automaticRole = agent && agentRoles.get(agent)
         const agentChanged = bound?.agent !== undefined && (bound.agent !== agent || bound.role !== automaticRole)
+        // Binding an agent role belongs to the next user prompt.
+        if (!prompt && (agentChanged || (agent && automaticRole && !bound))) return false
         if (agent && automaticRole && (!bound || agentChanged)) {
           if (currentModel !== undefined && currentModel !== bound?.model) {
             // An explicitly chosen model wins over the model configured in the agent's frontmatter.
             const configured = (await ctx.agent.get({ agentID: agent })).data.model
-            if (!configured || modelRef(configured) !== currentModel) return
+            if (!configured || modelRef(configured) !== currentModel) return true
           }
           const next = await select(ctx, roleSettings.configuredChain(automaticRole)!, ["first"])
           if (next && await unchanged()) await apply(sessionID, next, { role: automaticRole, agent })
-          return
+          return true
         }
         if (agentChanged) {
           if (await unchanged()) {
             await ctx.storage.remove(sessionID)
             await roleRpc.events.emit("selectionChanged", { sessionID })
           }
-          return
+          return true
         }
-        if (!fallback || (!failure && !revert) || (bound && bound.model !== currentModel)) return
+        if (!fallback || (!failure && !revert) || (bound && bound.model !== currentModel)) return true
+        if (!prompt && session.outcome !== "failed") return false
         const now = Date.now()
         const cooldowns = Object.fromEntries(Object.entries(bound?.cooldowns ?? {}).filter(([, until]) => until > now))
         const role = bound?.role ?? "default"
@@ -571,24 +579,26 @@ export default {
         if (!next && failure && session.outcome === "failed") {
           const failed = failure.model
           if (session.model && (session.model.providerID !== failed.providerID || session.model.id !== failed.id
-            || (session.model.variant && session.model.variant !== "default" && session.model.variant !== failed.variant))) return
+            || (session.model.variant && session.model.variant !== "default" && session.model.variant !== failed.variant))) return true
           const chain = roleSettings.configuredChain(role)
-          if (!chain) return
+          if (!chain) return true
           next = await select(ctx, chain, [
             bound ? "next" : "next-default", modelRef(failed), failure.error, ...Object.keys(cooldowns),
           ])
-          if (!next) return
+          if (!next) return true
           primary ??= failed
           cooldowns[`${failed.providerID}/${failed.id}`] = failure.failedAt + cooldownMs(failure)
         }
-        if (!next) return
+        if (!next) return true
         if (await unchanged()) {
           await apply(sessionID, next, {
             role, ...(bound?.agent ? { agent: bound.agent } : {}), ...(primary ? { primary } : {}), cooldowns,
           }, true)
         }
+        return true
       } catch (error) {
         console.warn("opencode-roles: fallback skipped", error instanceof Error ? error.message : error)
+        return false
       }
     }
 
@@ -615,7 +625,14 @@ export default {
         active.delete(sessionID)
         pending.delete(sessionID)
         if (event.type === "session.execution.failed" && failed && error) {
-          pending.set(sessionID, { model: failed, error: error.type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) })
+          const failure = { model: failed, error: error.type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) }
+          pending.set(sessionID, failure)
+          // OpenCode runs the prompt hook only for user prompts. Synthetic inputs from plugins and goals
+          // start the next turn without it, so leave the failed model before that turn starts.
+          void locked(sessionID, async () => {
+            if (pending.get(sessionID) === failure && await fallbackLocked(sessionID, failure, false)
+              && pending.get(sessionID) === failure) pending.delete(sessionID)
+          })
         }
         if (event.type === "session.deleted") await ctx.storage.remove(sessionID)
       }

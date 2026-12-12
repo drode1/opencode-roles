@@ -13,6 +13,17 @@ function positive(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined
 }
 
+function retryAfter(headers: unknown, now: number): number | undefined {
+  if (!headers || typeof headers !== "object") return
+  const value = Object.entries(headers).find(([name]) => name.toLowerCase() === "retry-after")?.[1]
+  if (typeof value !== "string" && typeof value !== "number") return
+  const seconds = Number(value)
+  if (Number.isFinite(seconds)) return seconds > 0 ? Math.min(seconds * 1000, weekMs) : undefined
+  const date = Date.parse(String(value))
+  if (Number.isNaN(date)) return
+  return Math.min(Math.max(date - now, 0), weekMs)
+}
+
 function bodyDelay(body: string | undefined, now: number): number | undefined {
   if (!body) return
   let parsed: unknown
@@ -27,7 +38,8 @@ function bodyDelay(body: string | undefined, now: number): number | undefined {
   const seconds = positive(error.resets_in_seconds)
   if (seconds) return Math.min(seconds * 1000, weekMs)
   const resetsAt = positive(error.resets_at)
-  if (!resetsAt) return
+  // OpenCode Go reports its reset only as the upstream Retry-After header copied into the body.
+  if (!resetsAt) return retryAfter(record.headers, now)
   return Math.min(Math.max(resetsAt * 1000 - now, 0), weekMs)
 }
 
