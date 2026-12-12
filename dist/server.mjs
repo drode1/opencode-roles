@@ -600,7 +600,7 @@ var ErrorData = {
   additionalProperties: false
 };
 var roleSettingsRpcDefinition = {
-  id: "local.opencode-roles.settings",
+  id: "roles.settings",
   methods: {
     overview: {
       input: SessionInput,
@@ -787,7 +787,7 @@ ${catalog.join(`
   };
 }
 var src_default = {
-  id: "local.opencode-roles",
+  id: "roles",
   async setup(ctx) {
     const configuredRoles = ctx.options.roles ?? {};
     if (!Object.keys(configuredRoles).length)
