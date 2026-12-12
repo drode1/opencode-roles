@@ -10,11 +10,11 @@
     ".": "./dist/server.mjs"
   },
   "scripts": {
-    "build": "bash scripts/build.sh",
+    "bundle": "bash scripts/build.sh",
     "test": "bun test && cargo test --locked --offline",
     "version:check": "bash .deploy/validate-versions.sh",
     "version:bump": "bash .deploy/bump-version.sh",
-    "check": "npm run lint --if-present && npm run typecheck --if-present && npm run build --if-present && npm test && npm run version:check --if-present"
+    "check": "npm run lint --if-present && npm run typecheck --if-present && npm run bundle --if-present && npm test && npm run version:check --if-present"
   },
   "devDependencies": {
     "bun": "1.4.5"
