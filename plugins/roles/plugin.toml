@@ -1,6 +1,6 @@
 id = "roles"
 name = "Roles"
-version = "0.5.1"
+version = "0.5.2"
 contract = "1.19"
 description = "Настройки ролей, цепочек моделей и привязок агентов"
 
