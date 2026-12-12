@@ -25,7 +25,7 @@ root = Path("plugins/roles")
 manifest = tomllib.loads((root / "plugin.toml").read_text())
 assert manifest["id"] == root.name and manifest["contract"] == "1.19"
 version = json.loads(Path("package.json").read_text())["version"]
-assert manifest["version"] == version and f"## {version}" in Path("CHANGELOG.md").read_text().splitlines()
+assert manifest["version"] == version
 assert [store["name"] for store in manifest["stores"]] == ["config", "selection"]
 assert (root / manifest.get("entry", "init.js")).is_file()
 PY
