@@ -229,6 +229,20 @@ var weekMs = 8 * 24 * 60 * 60 * 1000;
 function positive(value) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
+function retryAfter(headers, now) {
+  if (!headers || typeof headers !== "object")
+    return;
+  const value = Object.entries(headers).find(([name]) => name.toLowerCase() === "retry-after")?.[1];
+  if (typeof value !== "string" && typeof value !== "number")
+    return;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds))
+    return seconds > 0 ? Math.min(seconds * 1000, weekMs) : undefined;
+  const date = Date.parse(String(value));
+  if (Number.isNaN(date))
+    return;
+  return Math.min(Math.max(date - now, 0), weekMs);
+}
 function bodyDelay(body, now) {
   if (!body)
     return;
@@ -247,7 +261,7 @@ function bodyDelay(body, now) {
     return Math.min(seconds * 1000, weekMs);
   const resetsAt = positive(error.resets_at);
   if (!resetsAt)
-    return;
+    return retryAfter(record.headers, now);
   return Math.min(Math.max(resetsAt * 1000 - now, 0), weekMs);
 }
 function longerDelay(error, now = Date.now()) {
@@ -1101,17 +1115,20 @@ var src_default = {
         event.prompt.text = directive.text;
       const failure = pending.get(sessionID);
       pending.delete(sessionID);
+      await fallbackLocked(sessionID, failure, true);
+    }
+    async function fallbackLocked(sessionID, failure, prompt) {
       try {
         const bound = await ctx.storage.get(sessionID);
         if (bound?.role === "off")
-          return;
+          return true;
         const fallback = roleSettings.fallbackEnabled();
         const revert = fallback && roleSettings.fallbackRevert() !== "never" ? bound?.primary : undefined;
         if (!agentRoles.size && !failure && !revert)
-          return;
+          return true;
         const session = await ctx.session.get({ sessionID });
         if (!idle(session))
-          return;
+          return false;
         const currentModel = session.model && modelRef(session.model);
         async function unchanged() {
           const [latest, latestBound] = await Promise.all([ctx.session.get({ sessionID }), ctx.storage.get(sessionID)]);
@@ -1120,26 +1137,30 @@ var src_default = {
         const agent = session.agent;
         const automaticRole = agent && agentRoles.get(agent);
         const agentChanged = bound?.agent !== undefined && (bound.agent !== agent || bound.role !== automaticRole);
+        if (!prompt && (agentChanged || agent && automaticRole && !bound))
+          return false;
         if (agent && automaticRole && (!bound || agentChanged)) {
           if (currentModel !== undefined && currentModel !== bound?.model) {
             const configured = (await ctx.agent.get({ agentID: agent })).data.model;
             if (!configured || modelRef(configured) !== currentModel)
-              return;
+              return true;
           }
           const next = await select(ctx, roleSettings.configuredChain(automaticRole), ["first"]);
           if (next && await unchanged())
             await apply(sessionID, next, { role: automaticRole, agent });
-          return;
+          return true;
         }
         if (agentChanged) {
           if (await unchanged()) {
             await ctx.storage.remove(sessionID);
             await roleRpc.events.emit("selectionChanged", { sessionID });
           }
-          return;
+          return true;
         }
         if (!fallback || !failure && !revert || bound && bound.model !== currentModel)
-          return;
+          return true;
+        if (!prompt && session.outcome !== "failed")
+          return false;
         const now = Date.now();
         const cooldowns = Object.fromEntries(Object.entries(bound?.cooldowns ?? {}).filter(([, until]) => until > now));
         const role = bound?.role ?? "default";
@@ -1155,10 +1176,10 @@ var src_default = {
         if (!next && failure && session.outcome === "failed") {
           const failed = failure.model;
           if (session.model && (session.model.providerID !== failed.providerID || session.model.id !== failed.id || session.model.variant && session.model.variant !== "default" && session.model.variant !== failed.variant))
-            return;
+            return true;
           const chain = roleSettings.configuredChain(role);
           if (!chain)
-            return;
+            return true;
           next = await select(ctx, chain, [
             bound ? "next" : "next-default",
             modelRef(failed),
@@ -1166,12 +1187,12 @@ var src_default = {
             ...Object.keys(cooldowns)
           ]);
           if (!next)
-            return;
+            return true;
           primary ??= failed;
           cooldowns[`${failed.providerID}/${failed.id}`] = failure.failedAt + cooldownMs(failure);
         }
         if (!next)
-          return;
+          return true;
         if (await unchanged()) {
           await apply(sessionID, next, {
             role,
@@ -1180,8 +1201,10 @@ var src_default = {
             cooldowns
           }, true);
         }
+        return true;
       } catch (error) {
         console.warn("opencode-roles: fallback skipped", error instanceof Error ? error.message : error);
+        return false;
       }
     }
     await ctx.session.hook("prompt", (event) => locked(event.sessionID, () => promptHook(event)));
@@ -1208,7 +1231,12 @@ var src_default = {
         active.delete(sessionID);
         pending.delete(sessionID);
         if (event.type === "session.execution.failed" && failed && error) {
-          pending.set(sessionID, { model: failed, error: error.type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) });
+          const failure = { model: failed, error: error.type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) };
+          pending.set(sessionID, failure);
+          locked(sessionID, async () => {
+            if (pending.get(sessionID) === failure && await fallbackLocked(sessionID, failure, false) && pending.get(sessionID) === failure)
+              pending.delete(sessionID);
+          });
         }
         if (event.type === "session.deleted")
           await ctx.storage.remove(sessionID);
