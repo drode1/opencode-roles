@@ -189,7 +189,7 @@ async function loadSelector() {
 }
 
 export default {
-  id: "local.opencode-roles",
+  id: "roles",
   async setup(ctx: Context) {
     const configuredRoles = ctx.options.roles ?? {}
     if (!Object.keys(configuredRoles).length) throw new Error("opencode-roles: configure at least one role")

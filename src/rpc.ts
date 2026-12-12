@@ -62,7 +62,7 @@ const ErrorData = {
 } as const
 
 const roleSettingsRpcDefinition = {
-  id: "local.opencode-roles.settings",
+  id: "roles.settings",
   methods: {
     overview: {
       input: SessionInput,
