@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { RoleSettings, type RoleCatalogModel, type RoleSettingsStorage } from "../src/role-settings.ts"
+import { RoleSettings, parseModel, type RoleCatalogModel, type RoleSettingsStorage } from "../src/role-settings.ts"
 
 test("explicit model choices persist without changing the configured role fallback", async () => {
   const values = new Map<string, unknown>()
@@ -35,4 +35,10 @@ test("explicit model choices persist without changing the configured role fallba
       overridden: true,
     },
   ])
+})
+
+test("a provider role id starting with @ parses without the catalog, a tagged model id does not", () => {
+  expect(parseModel("omp/@slow")?.reference).toBe("omp/@slow")
+  expect(parseModel("omp/@slow:high")?.reference).toBe("omp/@slow#high")
+  expect(parseModel("other/model@release")).toBeUndefined()
 })

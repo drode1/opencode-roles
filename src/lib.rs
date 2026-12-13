@@ -13,7 +13,9 @@ impl<'a> Model<'a> {
         let (id, variant) = id
             .split_once(separator)
             .map_or((id, None), |(id, variant)| (id, Some(variant)));
-        if provider.is_empty() || id.is_empty() || (separator == ':' && id.contains('@')) {
+        // `provider/model@tag` is ambiguous in a chain, but an id that is itself a role (`omp/@slow`) is not.
+        let tagged = id.contains('@') && !id.starts_with('@');
+        if provider.is_empty() || id.is_empty() || (separator == ':' && tagged) {
             return None;
         }
         Some(Self {
@@ -217,6 +219,18 @@ mod tests {
             .is_some_and(|model| model.id == "model@release"));
         let legacy = "other/model@release\n\nother\tmodel@release";
         assert_eq!(choose("first", legacy), Ok(None));
+    }
+
+    #[test]
+    fn selects_a_provider_role_id_starting_with_an_at_sign() {
+        let input = "omp/@slow\nopenai-codex/sol:high\n\nomp\t@slow\thigh\nopenai\tsol\thigh";
+        assert_eq!(choose("first", input), Ok(Model::parse("omp/@slow", '#')));
+        let effort = "omp/@slow:high\n\nomp\t@slow\thigh";
+        assert_eq!(choose("first", effort), Ok(Model::parse("omp/@slow#high", '#')));
+        assert_eq!(
+            choose("next\nomp/@slow\nprovider.rate-limit", input),
+            Ok(Model::parse("openai/sol#high", '#'))
+        );
     }
 
     #[test]
