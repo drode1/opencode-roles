@@ -307,7 +307,8 @@ function parseModel(value, known) {
   const id = split < 0 ? rest : rest.slice(0, split);
   const variant = split < 0 ? undefined : rest.slice(split + 1);
   const key = catalogKey(providerID, id);
-  if (!id || variant === "" && explicit < 0 || id.includes("@") && explicit < 0 && !known?.has(key))
+  const tagged = id.includes("@") && !id.startsWith("@");
+  if (!id || variant === "" && explicit < 0 || tagged && explicit < 0 && !known?.has(key))
     return;
   const effort = variant?.toLowerCase();
   const reference = !effort || variant === "auto" ? key : `${key}#${effort}`;
