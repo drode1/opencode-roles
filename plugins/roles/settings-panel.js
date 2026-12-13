@@ -43,9 +43,8 @@ function registerPanel(ctx, ui, config) {
   /** @param {string} key @param {Record<string,string>} [args] */
   const tr=(key,args)=>i18n.T(key,args)
   const layout = ctx.GetService("Layout")
-  const open = () => layout.OpenPanel("settings")
-  /** @type {Map<string | null, ReturnType<typeof createDraft>>} */
-  const drafts = new Map()
+  /** @type {ReturnType<typeof createDraft> | undefined} */
+  let draft
 
   /** @typedef {{base:string,name:string,provider:string,variants:string[]}} CatalogModel */
   /** @returns {CatalogModel[]} */
@@ -87,11 +86,11 @@ function registerPanel(ctx, ui, config) {
     return options
   }
 
-  /** @param {View} view @param {string | null} sessionId @param {{Refresh:()=>void}} surface */
-  function renderEditor(view, sessionId, surface) {
+  /** @param {View} view */
+  function renderEditor(view) {
     /** @param {string} text @param {() => void} action @param {object} [props] */
     function button(text, action, props = {}) {
-      return ui.button({ text, size: "small", onPress: () => { action(); surface.Refresh() }, ...props })
+      return ui.button({ text, size: "small", onPress: () => { action(); page.Refresh() }, ...props })
     }
     /** @param {(event: UiEvent) => void} fn @returns {UiHandler} */
     const handler = fn => (typeof view?.Handler === "function" ? view.Handler(fn) : fn)
@@ -119,7 +118,7 @@ function registerPanel(ctx, ui, config) {
           const target = list[index]
           const [item] = list.splice(from, 1)
           list.splice(list.indexOf(target) + (event.placement === "after" || (event.placement === "inside" && from < index) ? 1 : 0), 0, item)
-          surface.Refresh()
+          page.Refresh()
         })}, [ui.dragItem({group, data:String(index)}, [
           ui.row({ w: "full", align: "center", gap: 8, px: 8, py: 6, fill: "surface-1" }, [
             ui.text("⠿", { w: 12, shrink: false, color: "text-weak" }),
@@ -127,7 +126,7 @@ function registerPanel(ctx, ui, config) {
               ? ui.select({
                   grow: 1, value: editor.Text(), label: title,
                   options: [{ value: "", label: tr("pickModel") }, ...modelOptions(models, editor.Text())],
-                  onChange: handler(event => { if (event.value !== undefined) editor.SetText(event.value); surface.Refresh() }),
+                  onChange: handler(event => { if (event.value !== undefined) editor.SetText(event.value); page.Refresh() }),
                 })
               : ui.field({ editor, grow: 1, label: title, placeholder: "provider/model[:variant]" }),
             ui.row({ gap: 2, shrink: false }, [...arrows(list, index), button("×", () => {
@@ -150,7 +149,7 @@ function registerPanel(ctx, ui, config) {
               if (list.length === 1 && !list[0].Text()) list[0].SetText(value)
               else list.push(ctx.CreateEditor(value))
             }
-            surface.Refresh()
+            page.Refresh()
           }})]),
       ])
     }
@@ -166,11 +165,9 @@ function registerPanel(ctx, ui, config) {
         }))])
     }
 
-    let draft = drafts.get(sessionId)
     if (!draft) {
       try {
         draft = createDraft(ctx, config.Get())
-        drafts.set(sessionId, draft)
       } catch (error) { return ui.text(String(error), { role: "alert" }) }
     }
     const current = draft
@@ -180,7 +177,7 @@ function registerPanel(ctx, ui, config) {
       try {
         if (config.Get() !== current.original) throw new Error(tr("changed"))
         config.Set(serialize())
-        drafts.delete(sessionId)
+        draft = undefined
       } catch (error) { current.error = String(error) }
     }
     /** @param {DraftRole} role @param {number} index */
@@ -193,7 +190,7 @@ function registerPanel(ctx, ui, config) {
           ui.field({ editor: role.name, grow: 1, label: tr("roleName"), placeholder: tr("roleName") }),
           ui.button({
             icon: "plus", variant: "submit", size: "small", w: 32, label: tr("addModel"), help: tr("addModel"),
-            onPress: handler(() => { if (!role.link) role.fallback.push(ctx.CreateEditor("")); surface.Refresh() }),
+            onPress: handler(() => { if (!role.link) role.fallback.push(ctx.CreateEditor("")); page.Refresh() }),
           }),
           ui.button({
             icon: "trash", variant: "danger", size: "small", label: tr("remove"), help: tr("remove"),
@@ -201,7 +198,7 @@ function registerPanel(ctx, ui, config) {
               if (roles.some(item => item.link === role)) { current.error = tr("sourceInUse"); return }
               roles.splice(index, 1)
               for (let i = agents.length - 1; i >= 0; i--) if (agents[i].role === role) agents.splice(i, 1)
-              surface.Refresh()
+              page.Refresh()
             }),
           }),
         ]),
@@ -229,7 +226,7 @@ function registerPanel(ctx, ui, config) {
               onChange: handler(event => {
                 const target = event.value === undefined ? undefined : roles[Number(event.value)]
                 if (target) binding.role = target
-                surface.Refresh()
+                page.Refresh()
               }),
             }),
             button(tr("unlink"), () => agents.splice(agents.indexOf(binding), 1)),
@@ -239,7 +236,7 @@ function registerPanel(ctx, ui, config) {
         ui.divider({}),
       ])
     }
-    return ui.col({ h: "full", scrollY: true, gap: 16, pad: 12 }, [
+    return ui.col({ w: "full", gap: 16 }, [
       ui.text(tr("settings"), { role: "heading", size: 18, weight: "semibold" }),
       ...roles.map(roleBlock),
       button(tr("add"), () => roles.push(current.editRole({ name: "", fallback: [""] })), { icon: "plus", variant: "submit" }),
@@ -256,30 +253,16 @@ function registerPanel(ctx, ui, config) {
       })),
       ui.row({ gap: 8, justify: "end" }, [
         button(tr("save"), () => persist(current.serialize), { variant: "submit" }),
-        button(tr("cancel"), () => drafts.delete(sessionId), { variant: "outline" }),
+        button(tr("cancel"), () => draft = undefined, { variant: "outline" }),
       ]),
     ])
   }
 
-  const panel = ctx.AddPanel({
-    id: "settings", title: "Roles", icon: "agent-roles", description: tr("panelDescription"), pane: "side",
-    onClose: ({ sessionId }) => { drafts.delete(sessionId) },
-    render: (view, { sessionId }) => renderEditor(view, sessionId, panel),
+  const page = ctx.AddSettingsPage({
+    id: "settings", title: "Roles", icon: "agent-roles", description: tr("panelDescription"),
+    render: renderEditor,
   })
-  const dialog = ctx.AddDialog({
-    id: "settings", title: "Roles", size: "large",
-    render: view => renderEditor(view, null, dialog),
-    onDismiss: () => { drafts.delete(null) },
-  })
-  ctx.AddSlot({
-    id: "open-settings", at: "session.panel.end",
-    render: () => ui.button({ text: "Roles", icon: "settings", size: "small", onPress: open }),
-  })
-  return () => {
-    if (ctx.GetService("Sessions").Routed()) return open()
-    drafts.delete(null)
-    ctx.GetService("Dialog").Open("settings")
-  }
+  return () => layout.OpenSettings("settings")
 }
 
 module.exports = { registerPanel }

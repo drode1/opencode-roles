@@ -16,21 +16,18 @@ function fixture(locale="ru") {
     dragItem: (props, children) => [props, children], dropZone: (props, children) => [props, children],
   }
   function window() {
-    let panel, entry, opened
-    registerPanel({
-      GetService: name => name==="I18n"?{T:(key,args)=>require("../plugins/roles/locales/"+locale+".json")[key]?.replace("{{value}}",args?.value)}:name==="Models"?{List:()=>[{providerId:"provider",modelId:"model",name:"Model"}]}:name==="Dialog"?{SelectAsync:({options})=>Promise.resolve(options[0]?.value)}:({ OpenPanel: id => { opened = id } }),
+    let panel, opened
+    const open = registerPanel({
+      GetService: name => name==="I18n"?{T:(key,args)=>require("../plugins/roles/locales/"+locale+".json")[key]?.replace("{{value}}",args?.value)}:name==="Models"?{List:()=>[{providerId:"provider",modelId:"model",name:"Model"}]}:name==="Dialog"?{SelectAsync:({options})=>Promise.resolve(options[0]?.value)}:({ OpenSettings: id => { opened = id } }),
       CreateEditor: (text) => ({ Text: () => text, SetText: value => { text = value } }),
-      AddDialog: () => ({ Refresh() {} }),
-      AddPanel: spec => { panel = spec; return { Refresh() {} } },
-      AddSlot: spec => { entry = spec },
+      AddSettingsPage: spec => { panel = spec; return { Refresh() {} } },
     }, ui, config)
-    entry.render().onPress()
+    open()
     assert.equal(opened, panel.id)
-    const session = { sessionId: "fixture" }
-    const render = () => panel.render({Handler: fn => fn}, session)
+    const render = () => panel.render({Handler: fn => fn}, {})
     const nodes = () => render().flat(Infinity)
     return {
-      nodes, render, close: () => panel.onClose(session),
+      nodes, render,
       press: (text, index = 0) => nodes().filter(node => node?.text === text)[index].onPress(),
       fields: label => nodes().filter(node => node?.label === label).map(node => node.editor),
     }
@@ -38,11 +35,11 @@ function fixture(locale="ru") {
   return { window, read: () => JSON.parse(saved) }
 }
 
-test("sidebar scroll viewport is constrained and contains the last role and Save", () => {
+test("settings page uses host scrolling and contains the last role and Save", () => {
   const view = fixture().window()
   const root = view.render()
-  assert.equal(root.props.h, "full")
-  assert.equal(root.props.scrollY, true)
+  assert.equal(root.props.w, "full")
+  assert.equal(root.props.scrollY, undefined)
   assert.ok(root.flat(Infinity).includes("fix"))
   assert.ok(root.flat(Infinity).some(node => node?.text === "Сохранить"))
 })
@@ -91,7 +88,6 @@ test("linked role follows a renamed source and prevents its deletion", () => {
   view.press("Сохранить")
   assert.equal(store.read().roles[2].sourceRole, "renamed")
   assert.equal(store.read().roles[0].name, "renamed")
-  view.close()
   assert.ok(store.window().nodes().some(node => typeof node === "string" && node.includes("renamed")))
   assert.equal(store.window().nodes().filter(node => node === "m:low").length >= 2, true)
 })
@@ -115,7 +111,6 @@ test("linked tables track source changes without changing independent roles or r
   view.press("Привязать к роли: review")
   view.fields("Имя роли")[3].SetText("linked")
   view.press("Сохранить")
-  view.close()
   view = store.window()
   const before = store.read().roles.map(role => role.name)
   const drops = view.nodes().filter(node => node?.onDrop)
@@ -123,7 +118,6 @@ test("linked tables track source changes without changing independent roles or r
   view.press("Сохранить")
   assert.deepEqual(store.read().roles.map(role => role.name), before)
   assert.deepEqual(store.read().roles.find(role => role.name === "own").fallback, ["provider/model"])
-  view.close()
   view = store.window()
   const linked = view.render().find(node => Array.isArray(node) && node[0] === "linked")
   assert.ok(linked, "linked role is rendered")
@@ -142,11 +136,10 @@ test("linked role displays an explicitly empty manual list", () => {
   view.press("Привязать к роли: fix")
   view.fields("Имя роли")[2].SetText("linked")
   view.press("Сохранить")
-  view.close()
   assert.equal(store.window().nodes().filter(node => node === "Ручной список пуст").length, 2)
 })
 
-test("sidebar edit survives reopen with independent manual lists and original bindings", () => {
+test("settings edit survives reopen with independent manual lists and original bindings", () => {
   const fixtureStore = fixture()
   const view = fixtureStore.window()
   view.press("↑") // second fallback moves before the first
@@ -154,7 +147,6 @@ test("sidebar edit survives reopen with independent manual lists and original bi
   view.fields("Ручной список")[0].SetText("z/manual")
   view.fields("Имя роли")[0].SetText("inspect")
   view.press("Сохранить")
-  view.close()
   const reopened = fixtureStore.window()
   assert.deepEqual(reopened.fields("Fallback").map(e => e.Text()), ["b/m", "a/m:low", "a/m:low", "c/m"])
   assert.deepEqual(fixtureStore.read(), {
@@ -163,7 +155,7 @@ test("sidebar edit survives reopen with independent manual lists and original bi
   })
 })
 
-test("cancel and close discard edits; stale or invalid draft cannot overwrite the store", () => {
+test("cancel discards edits; stale or invalid draft cannot overwrite the store", () => {
   const store = fixture()
   const first = store.window()
   const stale = store.window()
@@ -179,7 +171,6 @@ test("cancel and close discard edits; stale or invalid draft cannot overwrite th
   stale.press("Отменить")
   assert.equal(stale.fields("Fallback")[0].Text(), "z/m")
   stale.press("Наследовать fallback")
-  stale.close()
   assert.deepEqual(store.read().roles[1].models, [])
 })
 
@@ -193,7 +184,6 @@ test("empty manual list is explicitly identified and survives role reordering an
   view.press("Привязать агента")
   view.fields("Имя агента")[0].SetText("reviewer")
   view.press("Сохранить")
-  view.close()
   const reopened = store.window()
   assert.deepEqual(reopened.fields("Имя роли").map(editor => editor.Text()), ["fix", "review"])
   assert.deepEqual(store.read(), { roles: [initial.roles[1], initial.roles[0]], agentRoles: { reviewer: "fix" } })
@@ -211,7 +201,6 @@ test("reset removes only saved manual lists, including empty overrides", () => {
   assert.ok(stale.nodes().some(node => node?.text === reset))
   view.fields("Имя роли")[0].SetText("unsaved")
   view.press(reset)
-  view.close()
   const reopened = store.window()
   assert.equal(reopened.nodes().filter(node => node === "Ручной список наследует fallback").length, 2)
   assert.ok(!reopened.nodes().some(node => node?.text === reset))

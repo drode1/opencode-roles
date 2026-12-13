@@ -21,7 +21,7 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!Array.isArray(documents)) throw Error(tr("badConfig"))
       let options
       for (const doc of documents) for (const entry of doc.info?.plugins ?? []) {
-        if (typeof entry.package === "string" && /(?:^|\/)opencode-roles(?:\.git)?(?:#|$)/.test(entry.package) && entry.options?.roles) options = entry.options
+        if (typeof entry.package === "string" && /(?:^|\/)opencode-roles(?:-server)?(?:\.git)?(?:#|$)/.test(entry.package) && entry.options?.roles) options = entry.options
       }
       return JSON.stringify({
         roles: Object.entries(options?.roles ?? {}).map(([name, fallback]) => ({name, fallback})),

@@ -29,14 +29,12 @@ function launch(saved, dialog, sessionId = "s") {
   })
   module.exports({
     CreateEditor: text => ({ Text: () => text, SetText: value => { text = value } }),
-    AddDialog(spec) { dialog.spec = spec; return { Refresh() {} } },
-    AddPanel(spec) { panel = spec; return { Refresh() {} } },
-    AddSlot(slot) { assert.equal(slot.at, "session.panel.end") },
+    AddSettingsPage(spec) { dialog.spec = panel = spec; return { Refresh() {} } },
     AddCommand(command) { if (sessionId || !command.requiresSession) commands.set(command.slash.name, command.run) },
     GetService(name) {
       if(name==="I18n")return {T:key=>require("../plugins/roles/locales/ru.json")[key]};
-      if (name === "Server") return { Resource: () => ({status:"ready",json:[{info:{plugins:[{package:"git+file:///mirror/opencode-roles.git#abc",options:{roles:{configured:["openai/test"]},agentRoles:{build:"configured"}}}]}}]}) }
-      if (name === "Layout") return { OpenPanel(id) { assert.equal(id, panel.id); commands.set("opened", panel.title) } }
+      if (name === "Server") return { Resource: () => ({status:"ready",json:[{info:{plugins:[{package:"git+file:///mirror/opencode-roles-server.git#abc",options:{roles:{configured:["openai/test"]},agentRoles:{build:"configured"}}}]}}]}) }
+      if (name === "Layout") return { OpenSettings(id) { assert.equal(id, panel.id); commands.set("opened", panel.title) } }
       if (name === "Dialog") return dialog
       if (name === "Sessions") return { Routed: () => sessionId && ({ id: sessionId, serverId: "local" }) }
       assert.equal(name, "Store", "Запуск и команды не должны обращаться к сервису модели")
@@ -98,17 +96,16 @@ test("cancel leaves empty stores untouched", async () => {
 
 test("before session selection /roles opens the editor and persists a reordered chain", () => {
   const saved = new Map([["config", JSON.stringify(config)]])
-  const dialog = { Open(id) { assert.equal(id, this.spec.id); this.opened = true } }
+  const dialog = {}
   const commands = launch(saved, dialog, null)
   const nodes = () => dialog.spec.render({Handler: fn => fn}, {}).flat(Infinity)
   commands.get("roles")()
-  assert.equal(dialog.opened, true)
+  assert.equal(commands.get("opened"), "Roles")
   nodes().filter(n => n?.text === "↑")[1].onPress()
   nodes().find(n => n?.text === "Сохранить").onPress()
-  dialog.spec.onDismiss()
-  dialog.opened = false
+  commands.delete("opened")
   commands.get("roles")()
-  assert.equal(dialog.opened, true)
+  assert.equal(commands.get("opened"), "Roles")
   const expected = ["a/m:low", "a/m:High", "a/m:low"]
   assert.deepEqual(nodes().filter(n => n?.label === "Fallback").slice(0, 3).map(n => n.editor.Text()), expected)
   assert.deepEqual(JSON.parse(saved.get("config")).roles[0].fallback, expected)
