@@ -1,4 +1,4 @@
-const {rpc,manualChange}=require("./role-settings.js")
+const {rpc}=require("./role-settings.js")
 /** @typedef {{name:string, models?:string[], source?:string}} Entry */
 /** @typedef {{entries:Entry[],agentRoles:Record<string,string>,revision:string}} Draft */
 /** @param {Entry[]} entries @param {string} from @param {string} target */
@@ -29,14 +29,10 @@ function createRoleEditor(ctx,ui,redraw) {
   function fail(key) { failed=true; feedback=tr(key); redraw() }
 
   const server=ctx.GetService("Server")
-  /** @type {Map<Entry,{expected:string[],list?:string[],dirty:boolean,overridden:boolean}>} */
-  const manual=new Map()
   /** @type {Set<Entry>} */
-  const showAgents=new Set(),showManual=new Set()
+  const showAgents=new Set()
   /** @type {Map<Entry,Editor>} */
   const agentFields=new Map()
-  /** @type {Map<Entry,Editor>} */
-  const manualFields=new Map()
   /** @type {Entry|undefined} */
   let renaming
   const renameField=ctx.CreateEditor("")
@@ -47,20 +43,10 @@ function createRoleEditor(ctx,ui,redraw) {
     busy=true; feedback=""; failed=false; redraw()
     let written=false
     try {
-      const changes=Array.from(manual).filter(([,s])=>s.dirty)
       if (save && draft) {
         const entries=draft.entries
         if (entries.some(e=>!e.source && !e.models?.length)) return fail("editor.empty")
         if (entries.some(e=>e.source && reaches(entries,e.source,e.name))) return fail("editor.cycle")
-        if (changes.length) {
-          const latest=await rpc(server,"overview",{})
-          for (const [entry,state] of changes) {
-            const before=latest.roles.find(item=>item.name===entry.name)
-            if (!before || before.overridden!==state.overridden ||
-                JSON.stringify(before.models)!==JSON.stringify(state.expected)) return fail("editor.conflict")
-            if (state.list && (!state.list.length || new Set(state.list).size!==state.list.length)) return fail("editor.model")
-          }
-        }
       }
       const result=await ctx.GetService("Process").RunAsync({
         program:"opencode-roles-config",args:[save?"save":"read"],timeout:10,
@@ -99,20 +85,8 @@ function createRoleEditor(ctx,ui,redraw) {
         snapshot=await rpc(server,"overview",{})
       }
       if (!matches()) return fail(save?"editor.partial":"editor.conflict")
-      if (save) for (const [entry,state] of changes) {
-        const live=snapshot.roles.find(r=>r.name===entry.name)
-        if (!live || live.overridden!==state.overridden) throw Error("conflict")
-        const change=manualChange(snapshot.roles,entry.name,state.overridden?state.expected:live.fallback,state.list ?? live.fallback)
-        snapshot=await rpc(server,"setModels",change)
-        state.dirty=false
-      }
       draft=data
-      manual.clear(); showAgents.clear(); showManual.clear(); agentFields.clear();manualFields.clear()
-      for (const entry of data.entries) {
-        const role=snapshot.roles.find(item=>item.name===entry.name)
-        if (role) manual.set(entry,{expected:role.models,list:role.overridden?[...role.models]:undefined,
-          dirty:false,overridden:role.overridden})
-      }
+      showAgents.clear(); agentFields.clear()
       renaming=undefined
       searches.clear(); newName.SetText("")
       if (save) feedback=tr("editor.saved")
@@ -139,9 +113,7 @@ function createRoleEditor(ctx,ui,redraw) {
       const name=entry.name, index=entries.indexOf(entry)
       const bindings=current?.agentRoles || {}
       const agents=Object.keys(bindings).filter(agent=>bindings[agent]===name)
-      const state=manual.get(entry)
       const agentEditor=/** @type {Editor} */(agentFields.get(entry))
-      const manualField=/** @type {Editor} */(manualFields.get(entry))
       if (!searches.has(name)) {
         const editor=ctx.CreateEditor("")
         const state={editor,roles:!!entry.source,show:false}
@@ -160,7 +132,6 @@ function createRoleEditor(ctx,ui,redraw) {
       const candidate=matches.includes(query) || custom ? query : matches.length===1 ? matches[0] : undefined
       function add() {
         if (!candidate) return
-        if (search.roles && (state?.overridden || state?.dirty)) return fail("editor.resetFirst")
         if (search.roles) {
           if (reaches(entries,candidate,name) || !entries.some(e=>e.name===candidate)) return fail("editor.cycle")
           delete entry.models
@@ -190,14 +161,12 @@ function createRoleEditor(ctx,ui,redraw) {
           ]) : ui.row({grow:1,role:"button",focusable:true,help:tr("editor.rename"),
             onPress:view.Handler(()=>{
               if (busy) return
-              if (state?.overridden || state?.dirty) return fail("editor.resetFirst")
               renameField.SetText(name);renaming=entry;redraw()
             })},[ui.text(name,{role:"heading",weight:"semibold",size:15,grow:1,wrap:true})]),
           ...[-1,1].map(delta=>button(delta<0?"↑":"↓",()=>{
             entries.splice(index+delta,0,...entries.splice(index,1))
           },{disabled:index+delta<0 || index+delta>=entries.length,variant:"ghost"})),
           button("×",()=>{
-            if (state?.overridden || state?.dirty) return fail("editor.resetFirst")
             if (agents.length || entries.some(e=>e.source===name)) return fail("editor.inUse")
             entries.splice(entries.indexOf(entry),1); searches.delete(name)
           },{label:tr("editor.remove"),variant:"ghost",help:tr("editor.remove")}),
@@ -270,31 +239,6 @@ function createRoleEditor(ctx,ui,redraw) {
             }),
           ]),
         ]),
-        state && button((showManual.has(entry)?"▾ ":"▸ ")+tr("manual")+(state.list?" · "+state.list.length:""),()=>{
-          if (showManual.has(entry)) showManual.delete(entry); else {showManual.add(entry);if (!manualFields.has(entry)) manualFields.set(entry,ctx.CreateEditor(""))}
-        },{variant:"ghost-muted"}),
-        state && showManual.has(entry) && ui.col({gap:5,w:"full"},[
-          !state.list && ui.text(tr("inherit"),{color:"text-weak",wrap:true}),
-          ...(state.list || []).map((value,i)=>ui.row({w:"full",gap:4,align:"center"},[
-            ui.text(value,{grow:1,wrap:true,minW:0}),
-            ...[-1,1].map(delta=>button(delta<0?"↑":"↓",()=>{
-              if (!state.list) return
-              state.list.splice(i+delta,0,...state.list.splice(i,1)); state.dirty=true
-            },{disabled:i+delta<0 || i+delta>=(state.list?.length || 0)})),
-            button("×",()=>{state.list?.splice(i,1);state.dirty=true},{label:tr("editor.removeItem")}),
-          ])),
-          state.list && ui.row({w:"full",gap:6},[
-            ui.field({editor:manualField,grow:1,minW:0,label:tr("manual"),disabled:busy,placeholder:"provider/model:effort"}),
-            button(tr("editor.add"),()=>{
-              const value=manualField.Text().trim()
-              if (!value.includes("/") || state.list?.includes(value)) return fail("editor.model")
-              state.list?.push(value);state.dirty=true;manualField.SetText("")
-            }),
-          ]),
-          button(tr(state.list?"useFallback":"setList"),()=>{
-            state.list=state.list?undefined:[...state.expected];state.dirty=true
-          }),
-        ]),
       ])
     }
     return ui.col({w:"full",gap:8},[
@@ -310,9 +254,6 @@ function createRoleEditor(ctx,ui,redraw) {
           button(tr("editor.save"),()=>void request(true),{variant:"primary",disabled:!!renaming}),
           button(tr("editor.discard"),()=>void request(false)),
         ]),
-        Array.from(manual.values()).some(s=>s.list) && button(tr("reset"),()=>{
-          for (const state of manual.values()) {state.list=undefined;state.dirty=state.overridden}
-        },{disabled:!Array.from(manual.values()).some(s=>s.list)}),
         ...entries.map(card),
       ]),
     ])

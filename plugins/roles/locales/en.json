@@ -7,15 +7,10 @@
   "hint": "Select a server role and apply its model to this session.",
   "noRole": "No role",
   "roleName": "Role name",
-  "manual": "Manual list",
-  "inherit": "Manual list inherits fallback",
-  "useFallback": "Inherit fallback",
-  "setList": "Set manual list",
   "roleAgents": "Role agents",
   "agentName": "Agent name",
   "unlink": "Unlink",
   "link": "Link agent",
-  "reset": "Reset all manual lists",
   "cancel": "Cancel",
   "duplicateAgent": "Duplicate agent name.",
   "editor.saved": "Roles saved.",
@@ -45,6 +40,5 @@
   "selectionFailed": "Could not apply the role. Check the active server and wait for the current turn to finish.",
   "editor.rename": "Rename role",
   "editor.retry": "Reload roles",
-  "editor.partial": "Configuration was written. Reload to check server and manual lists before retrying.",
-  "editor.resetFirst": "Inherit fallback and save before renaming, deleting or linking this role."
+  "editor.partial": "Configuration saved. Reload roles to verify the server changes."
 }

@@ -1,4 +1,4 @@
-/** @typedef {{name:string,models:string[],fallback:string[],overridden:boolean}} Role */
+/** @typedef {{name:string,models:string[],fallback:string[]}} Role */
 /** @param {ServerService} server @param {string} method @param {object} input
  * @param {{server:string,directory?:string}} [options]
  * @returns {Promise<{roles:Role[],session?:{role?:string}}>} */
@@ -15,11 +15,4 @@ async function rpc(server,method,input,options={server:"local"}) {
   return snapshot
 }
 
-/** @param {Role[]} roles @param {string} name @param {string[]} expected @param {string[]} models */
-function manualChange(roles,name,expected,models) {
-  const role=roles.find(item=>item.name===name)
-  if (!role || !models.length || new Set(models).size!==models.length ||
-      JSON.stringify(role.models)!==JSON.stringify(expected)) throw Error("stale_models")
-  return {role:name,expectedModels:expected,models}
-}
-module.exports={rpc,manualChange}
+module.exports={rpc}
