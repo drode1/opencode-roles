@@ -32,3 +32,5 @@ PY
 node --check plugins/roles/init.js
 node --check plugins/roles/role-settings.js
 node --check plugins/roles/settings-panel.js
+node --check plugins/roles/server-editor.js
+PYTHONPATH=scripts python3 -B -m unittest discover -s test -p 'test_server_roles.py'

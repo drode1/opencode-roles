@@ -2,6 +2,7 @@ id = "roles"
 name = "Roles"
 version = "0.5.4"
 contract = "1.19"
+capabilities = ["process"]
 description = "Настройки ролей, цепочек моделей и привязок агентов"
 
 [[stores]]

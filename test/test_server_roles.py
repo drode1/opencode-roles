@@ -1,0 +1,59 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from server_roles import edit, resolve
+
+
+class RoleChains(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "opencode.json"
+        self.doc = {"plugins": [{"package": "opencode-roles-server", "options": {
+            "roles": {"root": ["p/a:low"], "other": ["p/b"]}, "agentRoles": {"build": "root"},
+            "fallback": False}}], "other": "private"}
+        self.path.write_text(json.dumps(self.doc))
+        self.path.chmod(0o600)
+        self.draft = edit(self.path)
+
+    def test_chain_and_conflict(self):
+        draft = self.draft
+        self.assertNotIn("private", json.dumps(draft))
+        draft["entries"][1] = dict(name="other", source="root")
+        draft["entries"].append(dict(name="linked", source="other"))
+        updated = edit(self.path, draft)
+        self.assertEqual(edit(self.path), updated)
+        with self.assertRaisesRegex(ValueError, "conflict"):
+            edit(self.path, draft)
+        updated["entries"][0]["models"] = ["p/a:high", "p/c"]
+        edit(self.path, updated)
+        doc = json.loads(self.path.read_text())
+        self.assertEqual(doc["other"], "private")
+        options = doc["plugins"][0]["options"]
+        self.assertFalse(options["fallback"])
+        self.assertEqual(options["roles"]["linked"], ["p/a:high", "p/c"])
+        self.assertEqual(options["agentRoles"], {"build": "root"})
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_rejected_drafts_leave_config_intact(self):
+        before = self.path.read_bytes()
+        for entries in [
+            [dict(name="other", models=["p/b"])],
+            [dict(name="root", source="a"), dict(name="a", source="root")],
+            [dict(name="root", source="absent")],
+            [dict(name="root", models=[], source="other")],
+            [dict(name="root", models=[])],
+            [dict(name="root", models=["bad"])],
+        ]:
+            with self.assertRaises(ValueError):
+                edit(self.path, dict(self.draft, entries=entries))
+            self.assertEqual(self.path.read_bytes(), before)
+        with self.assertRaises(ValueError):
+            resolve([dict(name="off", models=["p/root"])])
+
+    def test_external_edit(self):
+        self.path.write_bytes(self.path.read_bytes()+b"\n")
+        with self.assertRaisesRegex(ValueError, "conflict"):
+            edit(self.path, self.draft)

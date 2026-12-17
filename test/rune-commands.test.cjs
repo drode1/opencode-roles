@@ -111,3 +111,13 @@ test("before session selection /roles opens the editor and persists a reordered 
   assert.deepEqual(JSON.parse(saved.get("config")).roles[0].fallback, expected)
   assert.equal(commands.has("role"), false)
 })
+
+test("/roles exposes the server editor on the same settings page", () => {
+  const dialog = {}
+  const commands = launch(new Map(), dialog)
+  commands.get("roles")()
+  const nodes = dialog.spec.render({Handler: fn => fn}, {}).flat(Infinity)
+  const title = require("../plugins/roles/locales/ru.json")["editor.title"]
+  assert.equal(nodes.filter(n => n?.text === "▸ " + title).length, 1)
+  assert.equal(commands.get("opened"), "Roles")
+})

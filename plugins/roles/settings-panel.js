@@ -168,7 +168,7 @@ function registerPanel(ctx, ui, config) {
     if (!draft) {
       try {
         draft = createDraft(ctx, config.Get())
-      } catch (error) { return ui.text(String(error), { role: "alert" }) }
+      } catch (error) { return ui.col({w:"full",gap:12},[serverEditor(view),ui.text(String(error), { role: "alert" })]) }
     }
     const current = draft
     const { roles, agents } = current
@@ -237,6 +237,8 @@ function registerPanel(ctx, ui, config) {
       ])
     }
     return ui.col({ w: "full", gap: 16 }, [
+      serverEditor(view),
+      ui.divider({}),
       ui.text(tr("settings"), { role: "heading", size: 18, weight: "semibold" }),
       ...roles.map(roleBlock),
       button(tr("add"), () => roles.push(current.editRole({ name: "", fallback: [""] })), { icon: "plus", variant: "submit" }),
@@ -258,6 +260,7 @@ function registerPanel(ctx, ui, config) {
     ])
   }
 
+  const serverEditor = require("./server-editor.js").createRoleEditor(ctx,ui,()=>page.Refresh())
   const page = ctx.AddSettingsPage({
     id: "settings", title: "Roles", icon: "agent-roles", description: tr("panelDescription"),
     render: renderEditor,
