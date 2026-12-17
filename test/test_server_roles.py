@@ -57,3 +57,12 @@ class RoleChains(unittest.TestCase):
         self.path.write_bytes(self.path.read_bytes()+b"\n")
         with self.assertRaisesRegex(ValueError, "conflict"):
             edit(self.path, self.draft)
+
+    def test_rename_agent_mapping_and_unlink(self):
+        self.draft["entries"][0]["name"] = "new"
+        self.draft["agentRoles"] = {"build": "new", "reviewer": "other"}
+        saved = edit(self.path, self.draft)
+        self.assertEqual(edit(self.path)["agentRoles"], self.draft["agentRoles"])
+        saved["agentRoles"] = {}
+        edit(self.path, saved)
+        self.assertEqual(edit(self.path)["agentRoles"], {})

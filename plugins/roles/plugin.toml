@@ -2,11 +2,5 @@ id = "roles"
 name = "Roles"
 version = "0.5.5"
 contract = "1.19"
-capabilities = ["process"]
+capabilities = ["process", "server-write"]
 description = "Настройки ролей, цепочек моделей и привязок агентов"
-
-[[stores]]
-name = "config"
-
-[[stores]]
-name = "selection"

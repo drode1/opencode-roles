@@ -90,15 +90,21 @@ def edit(path, update=None):
         if resolve(entries) != (roles, links):
             raise ValueError("conflict")
         revision = hashlib.sha256(raw).hexdigest()
-        protected = list(set(opts.get("agentRoles", {}).values()))
+        agents = opts.get("agentRoles", {})
         if update is not None:
             if update["revision"] != revision:
                 raise ValueError("conflict")
             entries = update["entries"]
             chains, links = resolve(entries)
-            if not set(protected).issubset(chains):
+            agents = update.get("agentRoles", agents)
+            if (not isinstance(agents, dict) or any(not k or k.strip() != k or
+                    any(ord(ch) < 32 for ch in k) for k in agents)):
+                raise ValueError("inUse")
+            if not set(agents.values()).issubset(chains):
                 raise ValueError("inUse")
             opts["roles"] = chains
+            if agents or "agentRoles" in opts:
+                opts["agentRoles"] = agents
             if links:
                 opts["fleetRoleLinks"] = links
             else:
@@ -110,7 +116,7 @@ def edit(path, update=None):
                 atomic(path.with_name(".roles-server-backup"), raw)
                 atomic(path, data)
             revision = hashlib.sha256(data).hexdigest()
-        return dict(revision=revision, entries=entries, protected=protected)
+        return dict(revision=revision, entries=entries, agentRoles=agents)
 
 
 if __name__ == "__main__":

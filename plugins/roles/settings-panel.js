@@ -1,271 +1,322 @@
-const { parseConfig } = require("./role-settings.js")
-
-/** @typedef {{source: import("./role-settings.js").Role, name: Editor, fallback: Editor[], models: Editor[] | undefined, link?: DraftRole}} DraftRole */
-/** @param {WindowContext} ctx @param {string} original */
-function createDraft(ctx, original) {
-  const i18n=ctx.GetService("I18n")
-  /** @param {string} key @param {Record<string,string>} [args] */
-  const tr=(key,args)=>i18n.T(key,args)
-  const config = parseConfig(original,tr)
-  /** @param {import("./role-settings.js").Role} source @returns {DraftRole} */
-  function editRole(source) {
-    return {
-      source, name: ctx.CreateEditor(source.name),
-      fallback: (source.fallback ?? []).map(model => ctx.CreateEditor(model)),
-      models: source.models?.map(model => ctx.CreateEditor(model)),
-    }
+const {rpc,manualChange}=require("./role-settings.js")
+/** @typedef {{name:string, models?:string[], source?:string}} Entry */
+/** @typedef {{entries:Entry[],agentRoles:Record<string,string>,revision:string}} Draft */
+/** @param {Entry[]} entries @param {string} from @param {string} target */
+function reaches(entries,from,target) {
+  const seen = new Set([target])
+  while (from) {
+    if (seen.has(from)) return true
+    seen.add(from)
+    from = entries.find(item=>item.name===from)?.source || ""
   }
-  const roles = config.roles.map(editRole)
-  for (const role of roles) if (role.source.sourceRole) role.link = roles.find(item => item.source.name === role.source.sourceRole)
-  const agents = Object.entries(config.agentRoles).map(([agent, name]) => ({
-    agent: ctx.CreateEditor(agent), role: roles.find(role => role.source.name === name),
-  }))
-  function serialize() {
-    const names = agents.map(binding => binding.agent.Text())
-    if (new Set(names).size !== names.length) throw new Error(tr("duplicateAgent"))
-    const text = JSON.stringify({
-      ...config,
-      roles: roles.map(role => role.link ? ({ ...role.source, name: role.name.Text(), sourceRole: role.link.name.Text() }) : ({
-        ...role.source, name: role.name.Text(), fallback: role.fallback.map(model => model.Text()),
-        models: role.models?.map(model => model.Text()),
-      })),
-      agentRoles: Object.fromEntries(agents.map(({ agent, role }) => [agent.Text(), role?.name.Text()])),
-    })
-    parseConfig(text,tr)
-    return text
-  }
-  return { original, roles, agents, editRole, serialize, hasSavedLists: config.roles.some(role => role.models !== undefined), error: "" }
+  return false
 }
 
-/** @param {WindowContext} ctx @param {UiLibrary} ui @param {StoreValue<string>} config */
-function registerPanel(ctx, ui, config) {
-  const i18n=ctx.GetService("I18n")
-  /** @param {string} key @param {Record<string,string>} [args] */
-  const tr=(key,args)=>i18n.T(key,args)
-  const layout = ctx.GetService("Layout")
-  /** @type {ReturnType<typeof createDraft> | undefined} */
+/** @param {WindowContext} ctx @param {UiLibrary} ui @param {()=>void} redraw */
+function createRoleEditor(ctx,ui,redraw) {
+  /** @param {string} key */
+  const tr = key=>ctx.GetService("I18n").T(key)
+  /** @type {Draft|undefined} */
   let draft
+  let busy=false, feedback="", failed=false
+  const newName=ctx.CreateEditor("")
+  /** @type {Map<string,{editor:Editor,roles:boolean,show:boolean}>} */
+  const searches=new Map()
+  let activeSearch=""
+  /** @type {Map<string,string[]>} */
+  const catalog=new Map()
+  /** @param {string} key */
+  function fail(key) { failed=true; feedback=tr(key); redraw() }
 
-  /** @typedef {{base:string,name:string,provider:string,variants:string[]}} CatalogModel */
-  /** @returns {CatalogModel[]} */
-  function catalog() {
+  const server=ctx.GetService("Server")
+  /** @type {Map<Entry,{expected:string[],list?:string[],dirty:boolean,overridden:boolean}>} */
+  const manual=new Map()
+  /** @type {Set<Entry>} */
+  const showAgents=new Set(),showManual=new Set()
+  /** @type {Map<Entry,Editor>} */
+  const agentFields=new Map()
+  /** @type {Map<Entry,Editor>} */
+  const manualFields=new Map()
+  /** @type {Entry|undefined} */
+  let renaming
+  const renameField=ctx.CreateEditor("")
+  let started=false
+  /** @param {boolean} save */
+  async function request(save) {
+    if (busy || (save && !draft)) return
+    busy=true; feedback=""; failed=false; redraw()
+    let written=false
     try {
-      const resource = ctx.GetService("Server").Resource("/api/model", 0, false)
-      if (resource?.status !== "ready") return []
-      const models = resource.json?.data ?? resource.json
-      if (!Array.isArray(models)) return []
-      /** @type {CatalogModel[]} */
-      const result = []
-      for (const model of models) {
-        if (model?.type !== "chat" || !Array.isArray(model.variants)) continue
-        /** @type {string[]} */
-        const variants = []
-        for (const variant of model.variants) if (typeof variant.id === "string") variants.push(variant.id)
-        result.push({
-          base: String(model.providerID) + "/" + String(model.modelID),
-          name: String(model.name || model.modelID),
-          provider: String(model.providerName || model.providerID),
-          variants,
-        })
+      const changes=Array.from(manual).filter(([,s])=>s.dirty)
+      if (save && draft) {
+        const entries=draft.entries
+        if (entries.some(e=>!e.source && !e.models?.length)) return fail("editor.empty")
+        if (entries.some(e=>e.source && reaches(entries,e.source,e.name))) return fail("editor.cycle")
+        if (changes.length) {
+          const latest=await rpc(server,"overview",{})
+          for (const [entry,state] of changes) {
+            const before=latest.roles.find(item=>item.name===entry.name)
+            if (!before || before.overridden!==state.overridden ||
+                JSON.stringify(before.models)!==JSON.stringify(state.expected)) return fail("editor.conflict")
+            if (state.list && (!state.list.length || new Set(state.list).size!==state.list.length)) return fail("editor.model")
+          }
+        }
       }
-      return result
-    } catch { return [] }
+      const result=await ctx.GetService("Process").RunAsync({
+        program:"opencode-roles-config",args:[save?"save":"read"],timeout:10,
+        ...(save?{stdin:JSON.stringify(draft)}:{}),
+      })
+      const data=/** @type {Draft & {error?:string}} */(JSON.parse(result.stdout))
+      if (!result.ok || !Array.isArray(data.entries)) return fail("editor."+(data.error || "config"))
+      written=save
+      if (!save) {
+        catalog.clear()
+        try {
+          const response=await server.RequestAsync("GET","/api/model",undefined,{server:"local"})
+          const models=response.json?.data ?? response.json
+          if (response.ok && Array.isArray(models)) for (const m of models) {
+            if (m.type!=="chat" || !m.providerID || !m.modelID) continue
+            catalog.set(m.providerID+"/"+m.modelID,(m.variants || []).map((/** @type {any} */ v)=>v.id))
+          }
+        } catch { /* Manual model IDs still work without the catalog. */ }
+      }
+      /** @param {Entry} entry @returns {string[]} */
+      const chain=entry=>{
+        while (entry.source) {
+          const name=entry.source
+          const target=data.entries.find(item=>item.name===name)
+          if (!target) throw Error("source")
+          entry=target
+        }
+        return entry.models || []
+      }
+      let snapshot=await rpc(server,"overview",{})
+      const matches=()=>snapshot.roles.length===data.entries.length && data.entries.every(e=>
+        snapshot.roles.some(r=>r.name===e.name && JSON.stringify(r.fallback)===JSON.stringify(chain(e))))
+      if (save) for (const ms of [150,350,750,1500]) {
+        if (matches()) break
+        await new Promise(resolve=>setTimeout(()=>resolve(undefined),ms))
+        snapshot=await rpc(server,"overview",{})
+      }
+      if (!matches()) return fail(save?"editor.partial":"editor.conflict")
+      if (save) for (const [entry,state] of changes) {
+        const live=snapshot.roles.find(r=>r.name===entry.name)
+        if (!live || live.overridden!==state.overridden) throw Error("conflict")
+        const change=manualChange(snapshot.roles,entry.name,state.overridden?state.expected:live.fallback,state.list ?? live.fallback)
+        snapshot=await rpc(server,"setModels",change)
+        state.dirty=false
+      }
+      draft=data
+      manual.clear(); showAgents.clear(); showManual.clear(); agentFields.clear();manualFields.clear()
+      for (const entry of data.entries) {
+        const role=snapshot.roles.find(item=>item.name===entry.name)
+        if (role) manual.set(entry,{expected:role.models,list:role.overridden?[...role.models]:undefined,
+          dirty:false,overridden:role.overridden})
+      }
+      renaming=undefined
+      searches.clear(); newName.SetText("")
+      if (save) feedback=tr("editor.saved")
+    } catch { fail(written?"editor.partial":"editor.config") }
+    finally { busy=false; redraw() }
   }
-
-  /** @param {CatalogModel[]} models @param {string} value */
-  function modelOptions(models, value) {
-    const options = models.flatMap(model => [
-      { value: model.base, label: model.name + " · " + model.provider + " · " + tr("defaultEffort") },
-      ...model.variants.map(variant => ({
-        value: model.base + ":" + variant,
-        label: model.name + " · " + variant,
-      })),
-    ])
-    if (value && !options.some(option => option.value === value))
-      options.unshift({ value, label: value })
-    return options
-  }
-
   /** @param {View} view */
-  function renderEditor(view) {
-    /** @param {string} text @param {() => void} action @param {object} [props] */
-    function button(text, action, props = {}) {
-      return ui.button({ text, size: "small", onPress: () => { action(); page.Refresh() }, ...props })
+  function render(view) {
+    /** @param {string} text @param {()=>void} fn @param {Partial<UiButtonProps>} [props] */
+    const button=(text,fn,props={})=>ui.button({text,size:"small",...props,disabled:busy || props.disabled,
+      onPress:view.Handler(()=>{if (!busy) {feedback=""; fn(); redraw()}})})
+    if (!started) { started=true; void Promise.resolve().then(()=>request(false)) }
+    const current=draft
+    const entries=current?.entries || []
+    function create() {
+      const name=newName.Text().trim()
+      if (!/^[\p{L}\p{N}_.-]{1,80}$/u.test(name) || ["off","__proto__","constructor","prototype"].includes(name)
+          || entries.some(e=>e.name===name)) return fail("editor.name")
+      entries.unshift({name,models:[]})
+      newName.SetText("")
     }
-    /** @param {(event: UiEvent) => void} fn @returns {UiHandler} */
-    const handler = fn => (typeof view?.Handler === "function" ? view.Handler(fn) : fn)
-    /** @template T @param {T[]} items @param {number} index */
-    function arrows(items, index) {
-      /** @param {number} to */
-      const move = to => { const [item] = items.splice(index, 1); items.splice(to, 0, item) }
-      return [
-        index > 0 && button("↑", () => move(index - 1)),
-        index + 1 < items.length && button("↓", () => move(index + 1)),
-      ].filter(Boolean)
-    }
-    const models = catalog()
-    /** Bordered table of rows. @param {UiNode[]} rows */
-    function table(rows) {
-      return ui.col({ w: "full", radius: 6, clip: true, border: "border-weak", borderWidth: 1 },
-        rows.flatMap((row, index) => index ? [ui.divider({}), row] : [row]))
-    }
-    /** @param {string} title @param {Editor[]} list @param {string} group */
-    function modelList(title, list, group) {
-      const rows = list.map((editor, index) =>
-        ui.dropZone({key:group+"-"+index, group, onDrop:handler(event => {
-          const from = Number(event.data)
-          if (!Number.isInteger(from) || from < 0 || from >= list.length || from === index) return
-          const target = list[index]
-          const [item] = list.splice(from, 1)
-          list.splice(list.indexOf(target) + (event.placement === "after" || (event.placement === "inside" && from < index) ? 1 : 0), 0, item)
-          page.Refresh()
-        })}, [ui.dragItem({group, data:String(index)}, [
-          ui.row({ w: "full", align: "center", gap: 8, px: 8, py: 6, fill: "surface-1" }, [
-            ui.text("⠿", { w: 12, shrink: false, color: "text-weak" }),
-            models.length
-              ? ui.select({
-                  grow: 1, value: editor.Text(), label: title,
-                  options: [{ value: "", label: tr("pickModel") }, ...modelOptions(models, editor.Text())],
-                  onChange: handler(event => { if (event.value !== undefined) editor.SetText(event.value); page.Refresh() }),
-                })
-              : ui.field({ editor, grow: 1, label: title, placeholder: "provider/model[:variant]" }),
-            ui.row({ gap: 2, shrink: false }, [...arrows(list, index), button("×", () => {
-              list.splice(index, 1)
-              if (group.startsWith("fallback") && !list.length) list.push(ctx.CreateEditor(""))
-            })]),
+    /** @param {Entry} entry */
+    function card(entry) {
+      const name=entry.name, index=entries.indexOf(entry)
+      const bindings=current?.agentRoles || {}
+      const agents=Object.keys(bindings).filter(agent=>bindings[agent]===name)
+      const state=manual.get(entry)
+      const agentEditor=/** @type {Editor} */(agentFields.get(entry))
+      const manualField=/** @type {Editor} */(manualFields.get(entry))
+      if (!searches.has(name)) {
+        const editor=ctx.CreateEditor("")
+        const state={editor,roles:!!entry.source,show:false}
+        editor.Changed.Connect(()=>{activeSearch=name; state.show=true; redraw()})
+        editor.FocusChanged.Connect(focused=>{if (focused) {activeSearch=name; state.show=true; redraw()}})
+        searches.set(name,state)
+      }
+      const search=/** @type {NonNullable<ReturnType<typeof searches.get>>} */(searches.get(name))
+      const query=search.editor.Text().trim()
+      const lower=query.toLowerCase()
+      const values=entry.models || []
+      const names=search.roles ? entries.filter(e=>!reaches(entries,e.name,name) && e.name!==entry.source).map(e=>e.name)
+        : Array.from(catalog.keys()).filter(id=>!values.includes(id))
+      const matches=names.filter(id=>id.toLowerCase().includes(lower))
+      const custom=!search.roles && /^[^/\s:#]+\/[^/\s:#][^\s:#]*$/.test(query) && !catalog.has(query) && !values.includes(query)
+      const candidate=matches.includes(query) || custom ? query : matches.length===1 ? matches[0] : undefined
+      function add() {
+        if (!candidate) return
+        if (search.roles && (state?.overridden || state?.dirty)) return fail("editor.resetFirst")
+        if (search.roles) {
+          if (reaches(entries,candidate,name) || !entries.some(e=>e.name===candidate)) return fail("editor.cycle")
+          delete entry.models
+          entry.source=candidate
+        } else {
+          delete entry.source
+          entry.models=[...values,candidate]
+          if (custom) catalog.set(candidate,[])
+        }
+        search.editor.SetText(""); search.show=false
+      }
+      const group="roles-models-"+name
+      return ui.col({key:name,w:"full",gap:6,pad:10,fill:"surface-1",radius:10,border:"border-weak"},[
+        ui.row({align:"center",gap:5},[
+          renaming===entry ? ui.row({grow:1,gap:4},[
+            ui.field({editor:renameField,label:tr("editor.rename"),grow:1,minW:0,disabled:busy}),
+            button("✓",()=>{
+              const next=renameField.Text().trim()
+              if (next===name) {renaming=undefined;return}
+              if (!/^[\p{L}\p{N}_.-]{1,80}$/u.test(next) || ["off","__proto__","constructor","prototype"].includes(next)
+                  || entries.some(e=>e.name===next)) return fail("editor.name")
+              for (const other of entries) if (other.source===name) other.source=next
+              for (const agent of agents) bindings[agent]=next
+              searches.delete(name); entry.name=next; renaming=undefined
+            },{label:tr("editor.rename")}),
+            button("×",()=>{renaming=undefined},{label:tr("cancel")}),
+          ]) : ui.row({grow:1,role:"button",focusable:true,help:tr("editor.rename"),
+            onPress:view.Handler(()=>{
+              if (busy) return
+              if (state?.overridden || state?.dirty) return fail("editor.resetFirst")
+              renameField.SetText(name);renaming=entry;redraw()
+            })},[ui.text(name,{role:"heading",weight:"semibold",size:15,grow:1,wrap:true})]),
+          ...[-1,1].map(delta=>button(delta<0?"↑":"↓",()=>{
+            entries.splice(index+delta,0,...entries.splice(index,1))
+          },{disabled:index+delta<0 || index+delta>=entries.length,variant:"ghost"})),
+          button("×",()=>{
+            if (state?.overridden || state?.dirty) return fail("editor.resetFirst")
+            if (agents.length || entries.some(e=>e.source===name)) return fail("editor.inUse")
+            entries.splice(entries.indexOf(entry),1); searches.delete(name)
+          },{label:tr("editor.remove"),variant:"ghost",help:tr("editor.remove")}),
+        ]),
+        entry.source && ui.row({align:"center",gap:6},[
+          ui.text("↳ "+entry.source,{grow:1,wrap:true}),
+          button("×",()=>{delete entry.source; entry.models=[];search.roles=false},{label:tr("editor.unlink")}),
+        ]),
+        ...values.map((value,i)=>{
+          const [base,effort=""]=value.split(":")
+          const variants=catalog.get(base.replace(/^openai-codex\//,"openai/"))
+          const choices=Array.from(new Set(["",...(variants?.length?variants:["low","medium","high","xhigh","max","persistent"]),effort]))
+          return ui.dropZone({key:group+i,group,onDrop:view.Handler(event=>{
+            const from=Number(event.data)
+            if (busy || event.group!==group || !Number.isInteger(from) || from<0 || from>=values.length || from===i) return
+            const after=event.placement==="after" || (event.placement==="inside" && from<i)
+            const [moved]=values.splice(from,1)
+            values.splice(i-Number(from<i)+Number(after),0,moved); redraw()
+          })},[ui.row({w:"full",align:"center",gap:6},[
+            ui.dragItem({data:String(i),group,label:base,disabled:busy},[
+              ui.text("=",{cursor:"grab",size:17,px:5,help:tr("editor.move")}),
+            ]),
+            ui.text(base,{grow:1,minW:0,shrink:true,wrap:true,size:12}),
+            ui.select({label:"Effort · "+base,w:116,value:effort,disabled:busy,
+              options:choices.map(v=>({label:v || "Effort",value:v})),
+              onChange:view.Handler(e=>{
+                if (busy || e.value===undefined || !choices.includes(e.value)) return
+                const next=base+(e.value?":"+e.value:"")
+                if (values.some((v,j)=>v===next && i!==j)) return fail("editor.model")
+                values[i]=next; redraw()
+              })}),
+            button("×",()=>values.splice(i,1),{label:tr("editor.removeItem"),variant:"ghost"}),
+          ])])
+        }),
+        ui.row({w:"full",align:"center",gap:6},[
+          ui.field({editor:search.editor,grow:1,minW:0,disabled:busy,icon:"search",label:tr("editor.search")+" · "+name,
+            placeholder:tr(search.roles?"editor.findRole":"editor.findModel"),clearable:true}),
+          button(tr("editor.add"),add,{disabled:!candidate || !query,
+            help:!!entry.source!==search.roles?tr("editor.replace"):undefined}),
+        ]),
+        activeSearch===name && search.show && ui.col({gap:3,w:"full"},[
+          button(tr(search.roles?"editor.toModels":"editor.toRoles"),()=>{
+            activeSearch=name;search.roles=!search.roles;search.editor.SetText("");search.show=true;search.editor.Focus()
+          },{variant:"outline"}),
+          !!query && !!entry.source!==search.roles && ui.text(tr("editor.replace"),{color:"status-warning",size:12,wrap:true}),
+          ...[...(custom?[query]:[]),...matches.slice(0,7)].map(id=>
+            button((!search.roles && !catalog.has(id)?tr("editor.newModel")+" ":"")+id,()=>{
+              search.editor.SetText(id);search.show=false
+            },{variant:"ghost",help:id})),
+        ]),
+        button((showAgents.has(entry)?"▾ ":"▸ ")+tr("roleAgents")+" · "+agents.length,()=>{
+          if (showAgents.has(entry)) showAgents.delete(entry)
+          else { showAgents.add(entry); if (!agentFields.has(entry)) agentFields.set(entry,ctx.CreateEditor("")) }
+        },{variant:"ghost-muted"}),
+        showAgents.has(entry) && ui.col({w:"full",gap:4},[
+          ...agents.map(agent=>ui.row({w:"full",gap:6,align:"center"},[
+            ui.text(agent,{grow:1,wrap:true,minW:0}),
+            ui.select({label:agent,w:145,value:name,disabled:busy,options:entries.map(e=>({label:e.name,value:e.name})),
+              onChange:view.Handler(e=>{
+                if (!busy && e.value && entries.some(item=>item.name===e.value)) {bindings[agent]=e.value; redraw()}
+              })}),
+            button("×",()=>{delete bindings[agent]},{label:tr("unlink")}),
+          ])),
+          ui.row({w:"full",gap:5},[
+            ui.field({editor:agentEditor,grow:1,minW:0,disabled:busy,label:tr("agentName"),placeholder:tr("agentName")}),
+            button(tr("link"),()=>{
+              const agent=agentEditor.Text().trim()
+              if (!agent || Object.prototype.hasOwnProperty.call(bindings,agent) || agent==="__proto__") return fail("duplicateAgent")
+              bindings[agent]=name; agentEditor.SetText("")
+            }),
           ]),
-        ])]))
-      return ui.col({ gap: 6 }, [
-        ui.text(title, { role: "heading", size: 12, weight: "semibold", color: "text-weak" }),
-        table(rows),
-        ui.row({ gap: 6 }, [button(tr("addModel"), () => list.push(ctx.CreateEditor("")), { icon: "plus", variant: "submit" }),
-          ui.button({text:tr("catalog"), size:"small", onPress:async () => {
-            const entries = models.length
-              ? models.flatMap(item => [{value:item.base,label:item.name+" · "+item.provider+" · "+tr("defaultEffort")},
-                  ...item.variants.map(/** @param {string} variant */ variant => ({value:item.base+":"+variant,label:item.name+" · "+variant}))])
-              : ctx.GetService("Models").List().map((/** @type {any} */ item) => ({value:item.providerId+"/"+item.modelId, label:item.name, description:item.providerId+"/"+item.modelId}))
-            const value = await ctx.GetService("Dialog").SelectAsync({title:tr("catalog"), placeholder:tr("catalog"), options:entries})
-            if (value) {
-              if (list.length === 1 && !list[0].Text()) list[0].SetText(value)
-              else list.push(ctx.CreateEditor(value))
-            }
-            page.Refresh()
-          }})]),
-      ])
-    }
-    /** @param {string} title @param {Editor[]} list */
-    function linkedList(title, list) {
-      return ui.col({gap:6}, [ui.text(title, { role: "heading", size: 12, weight: "semibold", color: "text-weak" }),
-        ui.row({fill:"surface-2", px:8, py:8}, [
-          ui.text(tr("provider"), {grow:1, weight:"semibold"}), ui.text(tr("model"), {grow:1, weight:"semibold"}),
         ]),
-        ui.col({ w: "full", radius: 6, clip: true, border: "border-weak", borderWidth: 1 }, list.map(editor => {
-          const [provider, ...model] = editor.Text().split("/")
-          return ui.row({fill:"surface-1", px:8, py:6}, [ui.text(provider, {grow:1, wrap:true}), ui.text(model.join("/"), {grow:1, wrap:true})])
-        }))])
-    }
-
-    if (!draft) {
-      try {
-        draft = createDraft(ctx, config.Get())
-      } catch (error) { return ui.col({w:"full",gap:12},[serverEditor(view),ui.text(String(error), { role: "alert" })]) }
-    }
-    const current = draft
-    const { roles, agents } = current
-    /** @param {() => string} serialize */
-    function persist(serialize) {
-      try {
-        if (config.Get() !== current.original) throw new Error(tr("changed"))
-        config.Set(serialize())
-        draft = undefined
-      } catch (error) { current.error = String(error) }
-    }
-    /** @param {DraftRole} role @param {number} index */
-    function roleBlock(role, index) {
-      const bindings = agents.filter(binding => binding.role === role)
-      return ui.col({ w: "full", gap: 8 }, [
-        ui.text(role.name.Text(), { role: "heading", size: 18, weight: "semibold" }),
-        ui.row({ w: "full", align: "center", gap: 8 }, [
-          ...arrows(roles, index),
-          ui.field({ editor: role.name, grow: 1, label: tr("roleName"), placeholder: tr("roleName") }),
-          ui.button({
-            icon: "plus", variant: "submit", size: "small", w: 32, label: tr("addModel"), help: tr("addModel"),
-            onPress: handler(() => { if (!role.link) role.fallback.push(ctx.CreateEditor("")); page.Refresh() }),
-          }),
-          ui.button({
-            icon: "trash", variant: "danger", size: "small", label: tr("remove"), help: tr("remove"),
-            onPress: handler(() => {
-              if (roles.some(item => item.link === role)) { current.error = tr("sourceInUse"); return }
-              roles.splice(index, 1)
-              for (let i = agents.length - 1; i >= 0; i--) if (agents[i].role === role) agents.splice(i, 1)
-              page.Refresh()
+        state && button((showManual.has(entry)?"▾ ":"▸ ")+tr("manual")+(state.list?" · "+state.list.length:""),()=>{
+          if (showManual.has(entry)) showManual.delete(entry); else {showManual.add(entry);if (!manualFields.has(entry)) manualFields.set(entry,ctx.CreateEditor(""))}
+        },{variant:"ghost-muted"}),
+        state && showManual.has(entry) && ui.col({gap:5,w:"full"},[
+          !state.list && ui.text(tr("inherit"),{color:"text-weak",wrap:true}),
+          ...(state.list || []).map((value,i)=>ui.row({w:"full",gap:4,align:"center"},[
+            ui.text(value,{grow:1,wrap:true,minW:0}),
+            ...[-1,1].map(delta=>button(delta<0?"↑":"↓",()=>{
+              if (!state.list) return
+              state.list.splice(i+delta,0,...state.list.splice(i,1)); state.dirty=true
+            },{disabled:i+delta<0 || i+delta>=(state.list?.length || 0)})),
+            button("×",()=>{state.list?.splice(i,1);state.dirty=true},{label:tr("editor.removeItem")}),
+          ])),
+          state.list && ui.row({w:"full",gap:6},[
+            ui.field({editor:manualField,grow:1,minW:0,label:tr("manual"),disabled:busy,placeholder:"provider/model:effort"}),
+            button(tr("editor.add"),()=>{
+              const value=manualField.Text().trim()
+              if (!value.includes("/") || state.list?.includes(value)) return fail("editor.model")
+              state.list?.push(value);state.dirty=true;manualField.SetText("")
             }),
+          ]),
+          button(tr(state.list?"useFallback":"setList"),()=>{
+            state.list=state.list?undefined:[...state.expected];state.dirty=true
           }),
         ]),
-        role.link ? (() => {
-          let source = role.link
-          while (source.link) source = source.link
-          return ui.col({gap:6}, [ui.text(tr("linkedTo", {value:role.link.name.Text()}), { color: "text-weak", size: 13 }), linkedList(tr("linkedFallback"), source.fallback),
-            ...(source.models ? [linkedList(source.models.length ? tr("manual") : tr("emptyList"), source.models)] : [ui.text(tr("inherit"), { color: "text-weak", size: 13 })])])
-        })() : ui.col({gap:8}, [
-          modelList("Fallback", role.fallback, "fallback-"+index),
-          role.models ? modelList(role.models.length ? tr("manual") : tr("emptyList"), role.models, "manual-"+index) : ui.text(tr("inherit"), { color: "text-weak", size: 13 }),
-          ui.row({ gap: 6 }, [role.models ? button(tr("useFallback"), () => { role.models = undefined }) :
-            button(tr("setList"), () => {
-              role.models = Array.from(new Set(role.fallback.map(model => model.Text())), model => ctx.CreateEditor(model))
-            })]),
-        ]),
-        ui.col({ gap: 6 }, [
-          ui.text(tr("roleAgents"), { role: "heading", size: 12, weight: "semibold", color: "text-weak" }),
-          bindings.length > 0 && table(bindings.map(binding => ui.row({ w: "full", align: "center", gap: 8, px: 8, py: 6, fill: "surface-1" }, [
-            ui.field({ editor: binding.agent, grow: 1, label: tr("agentName"), placeholder: tr("agentName") }),
-            ui.select({
-              w: 150, shrink: false, label: tr("roleAgents"),
-              value: String(binding.role ? roles.indexOf(binding.role) : -1),
-              options: roles.map((item, at) => ({ value: String(at), label: item.name.Text() || tr("roleName") })),
-              onChange: handler(event => {
-                const target = event.value === undefined ? undefined : roles[Number(event.value)]
-                if (target) binding.role = target
-                page.Refresh()
-              }),
-            }),
-            button(tr("unlink"), () => agents.splice(agents.indexOf(binding), 1)),
-          ]))),
-          button(tr("link"), () => agents.push({ agent: ctx.CreateEditor(""), role }), { icon: "plus" }),
-        ]),
-        ui.divider({}),
       ])
     }
-    return ui.col({ w: "full", gap: 16 }, [
-      serverEditor(view),
-      ui.divider({}),
-      ui.text(tr("settings"), { role: "heading", size: 18, weight: "semibold" }),
-      ...roles.map(roleBlock),
-      button(tr("add"), () => roles.push(current.editRole({ name: "", fallback: [""] })), { icon: "plus", variant: "submit" }),
-      ...roles.map(role => button(tr("linkRole", {value:role.name.Text()}), () => {
-        const linked = current.editRole({name:"", sourceRole:role.name.Text()})
-        linked.link = role
-        roles.push(linked)
-      })),
-      current.error && ui.text(current.error, { role: "alert" }),
-      current.hasSavedLists && button(tr("reset"), () => persist(() => {
-        const saved = parseConfig(current.original,tr)
-        for (const role of saved.roles) delete role.models
-        return JSON.stringify(saved)
-      })),
-      ui.row({ gap: 8, justify: "end" }, [
-        button(tr("save"), () => persist(current.serialize), { variant: "submit" }),
-        button(tr("cancel"), () => draft = undefined, { variant: "outline" }),
+    return ui.col({w:"full",gap:8},[
+      !current && failed && button(tr("editor.retry"),()=>void request(false)),
+      !!feedback && ui.text(feedback,{role:failed?"alert":"status",color:failed?"status-danger":"status-success",wrap:true}),
+      busy && ui.text(tr("loading")),
+      current && ui.col({gap:8,w:"full"},[
+        ui.row({w:"full",align:"center",gap:6},[
+          ui.field({editor:newName,label:tr("editor.roleName"),placeholder:tr("editor.roleName"),grow:1,minW:0,disabled:busy}),
+          button(tr("editor.create"),create,{icon:"plus"}),
+        ]),
+        ui.row({gap:6},[
+          button(tr("editor.save"),()=>void request(true),{variant:"primary",disabled:!!renaming}),
+          button(tr("editor.discard"),()=>void request(false)),
+        ]),
+        Array.from(manual.values()).some(s=>s.list) && button(tr("reset"),()=>{
+          for (const state of manual.values()) {state.list=undefined;state.dirty=state.overridden}
+        },{disabled:!Array.from(manual.values()).some(s=>s.list)}),
+        ...entries.map(card),
       ]),
     ])
   }
-
-  const serverEditor = require("./server-editor.js").createRoleEditor(ctx,ui,()=>page.Refresh())
-  const page = ctx.AddSettingsPage({
-    id: "settings", title: "Roles", icon: "agent-roles", description: tr("panelDescription"),
-    render: renderEditor,
-  })
-  return () => layout.OpenSettings("settings")
+  return render
 }
-
-module.exports = { registerPanel }
+module.exports={createRoleEditor,reaches}

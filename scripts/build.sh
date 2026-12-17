@@ -26,11 +26,11 @@ manifest = tomllib.loads((root / "plugin.toml").read_text())
 assert manifest["id"] == root.name and manifest["contract"] == "1.19"
 version = json.loads(Path("package.json").read_text())["version"]
 assert manifest["version"] == version
-assert [store["name"] for store in manifest["stores"]] == ["config", "selection"]
+assert not manifest.get("stores")
+assert set(manifest["capabilities"]) == {"process", "server-write"}
 assert (root / manifest.get("entry", "init.js")).is_file()
 PY
 node --check plugins/roles/init.js
 node --check plugins/roles/role-settings.js
 node --check plugins/roles/settings-panel.js
-node --check plugins/roles/server-editor.js
 PYTHONPATH=scripts python3 -B -m unittest discover -s test -p 'test_server_roles.py'
