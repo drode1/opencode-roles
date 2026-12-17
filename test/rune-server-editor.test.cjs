@@ -4,16 +4,17 @@ const {fixture}=require("./editor-fixture.cjs")
 const {reaches}=require("../plugins/roles/settings-panel.js")
 for(const locale of ["ru","en"]){
  test(locale+": grips, effort, name creation, custom model and exclusive links",async()=>{
-  const {tr,nodes,press,search,open,save,read}=fixture(locale)
+  const {tr,nodes,press,search,open,save,read,menu}=fixture(locale)
   await open()
   const drops=nodes().filter(n=>n.type==="dropZone")
   const grip=drops[0].children[0].children[0]
   assert.equal(grip.type,"dragItem")
   assert.equal(grip.children[0].text,"=")
   drops[2].onDrop({group:"another",data:"0",placement:"after"})
-  assert.equal(nodes().find(n=>n.type==="select").value,"low")
+  assert.equal(nodes().find(n=>n.menuTrigger).text,"low ▾")
   drops[2].onDrop({group:grip.group,data:grip.data,placement:"after"})
-  nodes().find(n=>n.label==="Effort · p/a").onChange({value:"high"})
+  menu.next="effort:high"
+  await nodes().find(n=>n.label==="Effort · p/a").onPress()
   nodes().find(n=>n.label===tr["editor.roleName"]).editor.SetText("check")
   press(tr["editor.create"])
   search("check").SetText("new/custom-id")
@@ -42,6 +43,32 @@ for(const locale of ["ru","en"]){
   assert.equal(read().entries.length,3)
  })
 }
+test("effort menus anchor to their own model across roles and ignore stale selections",async()=>{
+ const {open,nodes,menu,save,read}=fixture("en")
+ await open()
+ const triggers=()=>nodes().filter(n=>n.label==="Effort · p/b")
+ const [first,second]=triggers()
+ assert.notEqual(first.key,second.key)
+ await first.onPress()
+ assert.equal(menu.opened[0].anchorKey,first.key)
+ menu.next="effort:high"
+ await second.onPress()
+ assert.equal(menu.opened[1].anchorKey,second.key)
+ assert.equal(menu.opened[1].side,"bottom")
+ assert.equal(triggers()[0].text,"Effort ▾")
+ menu.next="effort:"
+ await triggers()[1].onPress()
+ assert.ok(menu.opened[2].items.find(item=>item.id==="effort:high").checked)
+ assert.equal(triggers()[1].text,"Effort ▾")
+ menu.next="effort:high"
+ const pending=triggers()[0].onPress()
+ const drops=nodes().filter(n=>n.type==="dropZone")
+ drops[2].onDrop({group:drops[2].group,data:"1",placement:"after"})
+ await pending
+ await save()
+ assert.deepEqual(read().entries[0].models,["p/a:low","p/c","p/b"])
+ assert.deepEqual(read().entries[1].models,["p/b"])
+})
 test("indirect links cannot form a cycle",()=>{
  const entries=[{name:"a",source:"b"},{name:"b",source:"c"},{name:"c",models:["p/m"]}]
  assert.ok(reaches(entries,"a","c"))

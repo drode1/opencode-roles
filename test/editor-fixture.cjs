@@ -9,7 +9,9 @@ function fixture(locale) {
   {name:"root",models:["p/a:low","p/b","p/c"]},{name:"other",models:["p/b"]},{name:"leaf",source:"other"}]}
  const requests=[]
  let saved
+ const menu={opened:[],next:null}
  const services={
+  Menu:{OpenAsync:spec=>{menu.opened.push(spec);return Promise.resolve(menu.next)}},
   I18n:{T:(s)=>tr[s]},
   Process:{RunAsync:({args,stdin})=>{
    if(args[0]==="save") saved=JSON.parse(stdin)
@@ -39,7 +41,7 @@ function fixture(locale) {
  const press=(text)=>nodes().find(n=>n.text===text && n.onPress && !n.disabled).onPress()
  const search=(name)=>nodes().find(n=>n.label===tr["editor.search"]+" · "+name).editor
  const tick=()=>new Promise(r=>setImmediate(r))
- return {tr,press,nodes,search,requests,read:()=>saved,open:async()=>{nodes();await tick()},save:async()=>{press(tr["editor.save"]);await tick()}}
+ return {tr,press,nodes,search,menu,requests,read:()=>saved,open:async()=>{nodes();await tick()},save:async()=>{press(tr["editor.save"]);await tick()}}
 }
 
 module.exports={fixture}

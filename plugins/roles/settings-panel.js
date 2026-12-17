@@ -179,6 +179,8 @@ function createRoleEditor(ctx,ui,redraw) {
           const [base,effort=""]=value.split(":")
           const variants=catalog.get(base.replace(/^openai-codex\//,"openai/"))
           const choices=Array.from(new Set(["",...(variants?.length?variants:["low","medium","high","xhigh","max","persistent"]),effort]))
+          const anchorKey="effort:"+JSON.stringify([name,value])
+          const label="Effort · "+base
           return ui.dropZone({key:group+i,group,onDrop:view.Handler(event=>{
             const from=Number(event.data)
             if (busy || event.group!==group || !Number.isInteger(from) || from<0 || from>=values.length || from===i) return
@@ -190,11 +192,17 @@ function createRoleEditor(ctx,ui,redraw) {
               ui.text("=",{cursor:"grab",size:17,px:5,help:tr("editor.move")}),
             ]),
             ui.text(base,{grow:1,minW:0,shrink:true,wrap:true,size:12}),
-            ui.select({label:"Effort · "+base,w:116,value:effort,disabled:busy,
-              options:choices.map(v=>({label:v || "Effort",value:v})),
-              onChange:view.Handler(e=>{
-                if (busy || e.value===undefined || !choices.includes(e.value)) return
-                const next=base+(e.value?":"+e.value:"")
+            ui.button({key:anchorKey,label,w:116,text:(effort || "Effort")+" ▾",size:"small",
+              menuTrigger:true,disabled:busy,onPress:view.Handler(async()=>{
+                if (busy) return
+                const selected=await ctx.GetService("Menu").OpenAsync({
+                  anchorKey,label,side:"bottom",align:"start",minWidth:116,
+                  items:choices.map(v=>({id:"effort:"+v,title:v || "Effort",checked:v===effort})),
+                })
+                const choice=choices.find(v=>"effort:"+v===selected)
+                if (choice===undefined || busy || draft!==current || !entries.includes(entry)
+                    || entry.models!==values || values[i]!==value) return
+                const next=base+(choice?":"+choice:"")
                 if (values.some((v,j)=>v===next && i!==j)) return fail("editor.model")
                 values[i]=next; redraw()
               })}),
