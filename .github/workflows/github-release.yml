@@ -154,6 +154,13 @@ jobs:
           out="$RUNNER_TEMP/packages"
           mkdir -p "$out"
           npm pack --ignore-scripts --pack-destination "$out"
+          if [[ -f scripts/check-package.cjs ]]; then
+            tar -tzf "$out"/*.tgz > "$RUNNER_TEMP/contents"
+            for part in server gui-experimental; do
+              file=$(node -p "require('./package.json').exports['./$part']")
+              grep -Fx "package/${file#./}" "$RUNNER_TEMP/contents"
+            done
+          fi
           for manifest in plugins/*/plugin.toml; do
             [[ -f "$manifest" ]] || continue
             name=$(basename "$(dirname "$manifest")")

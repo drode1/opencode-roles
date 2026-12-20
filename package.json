@@ -4,19 +4,27 @@
   "private": true,
   "type": "commonjs",
   "files": [
-    "plugins/roles"
+    "plugins/roles",
+    "dist",
+    "scripts/server_roles.py"
   ],
   "scripts": {
-    "bundle": "bash scripts/build.sh",
-    "test": "node --test test/rune-*.test.cjs test/version-manifest.test.cjs",
+    "bundle": "bash scripts/build.sh && bash scripts/build-server.sh",
+    "test": "node --test test/rune-*.test.cjs test/version-manifest.test.cjs && bun test ./test/plugin-import.test.ts ./test/role-fallback.test.ts ./test/role-settings.test.ts && cargo test --locked --offline",
     "lint": "deno lint --rules-exclude=no-commonjs plugins/roles test/rune-*.test.cjs test/version-manifest.test.cjs",
     "typecheck": "bash scripts/build.sh --typecheck",
     "version:check": "bash .deploy/validate-versions.sh",
     "version:bump": "bash .deploy/bump-version.sh",
-    "check": "npm run lint --if-present && npm run typecheck --if-present && npm run bundle --if-present && npm test && npm run version:check --if-present"
+    "check": "npm run lint --if-present && npm run typecheck --if-present && npm run bundle --if-present && npm test && npm run version:check --if-present && node scripts/check-package.cjs"
   },
   "devDependencies": {
     "deno": "2.5.6",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "bun": "1.4.5"
+  },
+  "exports": {
+    "./server": "./dist/server.mjs",
+    ".": "./dist/server.mjs",
+    "./gui-experimental": "./plugins/roles/plugin.toml"
   }
 }

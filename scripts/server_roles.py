@@ -79,7 +79,7 @@ def edit(path, update=None):
         raw = stream.read()
         doc = json.loads(raw, object_pairs_hook=unique)
         matches = [p["options"] for p in doc["plugins"] if isinstance(p, dict)
-                   and re.search(r"(?:^|/)opencode-roles-server(?:\.git)?(?:[#@].*)?$", p.get("package", ""))]
+                   and re.search(r"(?:^|/)opencode-roles(?:-server)?(?:\.git)?(?:[#@].*)?$", p.get("package", ""))]
         if len(matches) != 1:
             raise ValueError("config")
         opts = matches[0]

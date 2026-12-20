@@ -7,9 +7,31 @@
 
 > **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project or Anomaly.
 
-A Rune Desktop plugin with a roles editor. Open it with `/roles` or **Settings → Roles**. Each card holds a model chain and the agent bindings. Fleet uses the same roles to assign workers. The OpenCode server plugin is maintained separately in [opencode-roles-server](https://github.com/drode1/opencode-roles-server).
+A Rune Desktop plugin with a roles editor. Open it with `/roles` or **Settings → Roles**. Each card holds a model chain and the agent bindings. Fleet uses the same roles to assign workers.
 
-## Install
+## Server
+
+A server-side roles plugin for OpenCode, used by Rune. It can:
+
+- pick a role with `/role <name>`;
+- apply `agentRoles` to named agents automatically;
+- run one message on a role for a single turn: `@fixer fix the test`;
+- restore the previous model after the answer;
+- walk a fallback chain when a provider fails.
+
+A chain item is written as `provider/model:effort`. A provider model whose id itself starts with `@` (for example the OMP role `omp/@slow` from `opencode-omp-acp`) is allowed too, also with effort: `omp/@slow:high`. Ids like `provider/model@tag` without `#` are still rejected.
+
+Replace the old `opencode-roles-server` entry in `opencode.json`, keep its `options` and update the helper from the same tag.
+
+Put an exact tag into `plugins` in `opencode.json`:
+
+```json
+"git+https://github.com/drode1/opencode-roles.git#vX.Y.Z"
+```
+
+## Rune Desktop
+
+The package exports both `./server` and `./gui-experimental`. Skip manual panel installation if the editor is already loaded from Git.
 
 The plugin ships as the source directory `plugins/roles` in an immutable release tag `vX.Y.Z`. Download `roles-rune-plugin-vX.Y.Z.zip` from [Releases](https://github.com/drode1/opencode-roles/releases), or clone the exact version:
 
@@ -51,7 +73,7 @@ npm ci
 npm run check
 ```
 
-`check` runs lint, typecheck, a build check of the sources, behaviour tests and the version check. `bundle` does not compile the plugin: it checks the manifest and CommonJS syntax.
+`npm run check` validates the editor and server. Building `dist/server.mjs` and `dist/roles.wasm` requires Bun and the pinned Rust toolchain with `wasm32-unknown-unknown`.
 
 ## License
 
@@ -60,3 +82,5 @@ MIT, see [LICENSE](LICENSE).
 ## Screenshots
 
 ![Roles editor showing model chains and agent bindings for developer and reviewer with sample data](docs/screenshots/roles.png)
+
+![Terminal after /role fixer with the fixer role and demo/code#high model](docs/screenshots/role-fixer.png)

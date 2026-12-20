@@ -18,6 +18,16 @@ class RoleChains(unittest.TestCase):
         self.path.chmod(0o600)
         self.draft = edit(self.path)
 
+    def test_unified_package_and_duplicate(self):
+        item = self.doc["plugins"][0]
+        self.doc["plugins"] = [dict(item, package="git+ssh://git@example.org/org/opencode-roles.git#v0.5.9")]
+        self.path.write_text(json.dumps(self.doc))
+        self.assertEqual(edit(self.path)["entries"], self.draft["entries"])
+        self.doc["plugins"].append(item)
+        self.path.write_text(json.dumps(self.doc))
+        with self.assertRaisesRegex(ValueError, "config"):
+            edit(self.path)
+
     def test_chain_and_conflict(self):
         draft = self.draft
         self.assertNotIn("private", json.dumps(draft))

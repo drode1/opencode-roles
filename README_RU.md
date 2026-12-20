@@ -7,9 +7,31 @@
 
 > **Дисклеймер.** Это независимый плагин. Он не связан с проектом OpenCode и компанией Anomaly, не одобрен и не поддерживается ими.
 
-Плагин Rune Desktop с редактором ролей. Откройте его через `/roles` или **Settings → Roles**. В каждой карточке собраны цепочка моделей и привязки агентов. Fleet использует те же роли для назначения исполнителей. Серверный плагин OpenCode поддерживается отдельно в [opencode-roles-server](https://github.com/drode1/opencode-roles-server).
+Плагин Rune Desktop с редактором ролей. Откройте его через `/roles` или **Settings → Roles**. В каждой карточке собраны цепочка моделей и привязки агентов. Fleet использует те же роли для назначения исполнителей.
 
-## Установка
+## Сервер
+
+Серверный плагин ролей для OpenCode, который использует Rune. Умеет:
+
+- выбирать роль командой `/role <name>`;
+- автоматически применять `agentRoles` к именованным агентам;
+- выполнять сообщение на роли один ход: `@fixer исправь тест`;
+- возвращать прежнюю модель после ответа;
+- переключаться по резервной цепочке при ошибке провайдера.
+
+Элемент цепочки роли записывается как `provider/model:effort`. Модель провайдера, чей id сам начинается с `@` (например, роль OMP `omp/@slow` из плагина `opencode-omp-acp`), тоже допустима, в том числе с effort: `omp/@slow:high`. Id вида `provider/model@tag` без `#` по-прежнему не принимается.
+
+Замените старую запись `opencode-roles-server` в `opencode.json`, сохраните `options` и обновите утилиту из того же тега.
+
+Указывайте в `plugins` файла `opencode.json` точный тег:
+
+```json
+"git+https://github.com/drode1/opencode-roles.git#vX.Y.Z"
+```
+
+## Rune Desktop
+
+Сервер `./server` и редактор `./gui-experimental` входят в один пакет. Если редактор уже загружен из Git, пропустите ручную установку панели.
 
 Плагин поставляется исходным каталогом `plugins/roles` в неизменяемом release tag `vX.Y.Z`. Скачайте `roles-rune-plugin-vX.Y.Z.zip` из [Releases](https://github.com/drode1/opencode-roles/releases) или получите точную версию:
 
@@ -51,7 +73,7 @@ npm ci
 npm run check
 ```
 
-`check` объединяет lint, проверку типов, сборочную проверку исходников, поведенческие тесты и проверку версий. `bundle` не компилирует плагин: он проверяет манифест и синтаксис CommonJS.
+`npm run check` проверяет Rune и сервер. Для сборки `dist/server.mjs` и `dist/roles.wasm` нужны Bun и Rust из `rust-toolchain.toml` с целью `wasm32-unknown-unknown`.
 
 ## Лицензия
 
@@ -60,3 +82,5 @@ MIT, см. [LICENSE](LICENSE).
 ## Скриншоты
 
 ![Редактор Roles: цепочки моделей и привязки агентов для ролей developer и reviewer на тестовых данных](docs/screenshots/roles.png)
+
+![Вывод терминала после /role fixer: роль fixer, модель demo/code#high](docs/screenshots/role-fixer.png)

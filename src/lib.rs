@@ -1,0 +1,332 @@
+#![cfg(any(test, target_arch = "wasm32"))]
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Model<'a> {
+    provider: &'a str,
+    id: &'a str,
+    variant: Option<&'a str>,
+}
+
+impl<'a> Model<'a> {
+    fn parse(value: &'a str, separator: char) -> Option<Self> {
+        let (provider, id) = value.split_once('/')?;
+        let (id, variant) = id
+            .split_once(separator)
+            .map_or((id, None), |(id, variant)| (id, Some(variant)));
+        // `provider/model@tag` is ambiguous in a chain, but an id that is itself a role (`omp/@slow`) is not.
+        let tagged = id.contains('@') && !id.starts_with('@');
+        if provider.is_empty() || id.is_empty() || (separator == ':' && tagged) {
+            return None;
+        }
+        Some(Self {
+            provider: if provider == "openai-codex" {
+                "openai"
+            } else {
+                provider
+            },
+            id,
+            variant,
+        })
+    }
+
+    fn same_id(self, other: Self) -> bool {
+        self.provider == other.provider && self.id == other.id
+    }
+
+    fn resolve(self, catalog: &'a str) -> Option<Self> {
+        let mut variants = catalog.lines().find_map(|line| {
+            let mut fields = line.split('\t');
+            (fields.next()? == self.provider && fields.next()? == self.id).then_some(fields)
+        })?;
+        let variant = match self.variant {
+            None | Some("auto") => None,
+            Some("off") => variants.find(|value| {
+                ["off", "none", "no thinking"]
+                    .iter()
+                    .any(|label| value.eq_ignore_ascii_case(label))
+            }),
+            Some(effort) => Some(variants.find(|value| value.eq_ignore_ascii_case(effort))?),
+        };
+        Some(Self { variant, ..self })
+    }
+}
+
+fn can_fallback(error: &str) -> bool {
+    matches!(
+        error,
+        "provider.rate-limit"
+            | "provider.quota"
+            | "provider.free-limit"
+            | "provider.go-limit"
+            | "provider.chatgpt-limit"
+            | "provider.chatgpt-workspace-limit"
+            | "provider.model-budget-limit"
+            | "provider.transport"
+            | "provider.internal"
+            | "provider.timeout"
+            | "provider.no-route"
+    )
+}
+
+fn select<'a>(
+    input: &'a str,
+    current: Option<Model<'a>>,
+    blocked: &[Model<'_>],
+    catalog_ids: bool,
+) -> Option<Model<'a>> {
+    let (chain, catalog) = input.split_once("\n\n")?;
+    let models = || {
+        chain.lines().filter_map(|line| {
+            if catalog_ids && line.contains('#') {
+                Model::parse(line.strip_suffix('#').unwrap_or(line), '#')
+            } else {
+                Model::parse(line, ':')
+            }
+        })
+    };
+    let start = if let Some(current) = current {
+        let exact = models().position(|candidate| candidate.resolve(catalog) == Some(current));
+        exact.or_else(|| models().position(|candidate| candidate.same_id(current)))? + 1
+    } else {
+        0
+    };
+    models().skip(start).find_map(|candidate| {
+        if blocked.iter().any(|entry| candidate.same_id(*entry)) {
+            return None;
+        }
+        let model = candidate.resolve(catalog)?;
+        (Some(model) != current).then_some(model)
+    })
+}
+
+fn choose<'a>(args: &'a str, input: &'a str) -> Result<Option<Model<'a>>, ()> {
+    let mut args = args.lines();
+    let mode = args.next();
+    let current = match mode {
+        Some("first" | "first-catalog") => None,
+        Some("next" | "next-default") => {
+            let current = Model::parse(args.next().ok_or(())?, '#').ok_or(())?;
+            if !args.next().is_some_and(can_fallback) {
+                return Ok(None);
+            }
+            Some(current)
+        }
+        _ => return Err(()),
+    };
+    if mode == Some("next-default")
+        && !input
+            .lines()
+            .next()
+            .and_then(|line| Model::parse(line, ':'))
+            .zip(current)
+            .is_some_and(|(first, current)| first.same_id(current))
+    {
+        return Ok(None);
+    }
+    let blocked: Vec<_> = args.filter_map(|value| Model::parse(value, '#')).collect();
+    Ok(select(
+        input,
+        current,
+        &blocked,
+        mode == Some("first-catalog"),
+    ))
+}
+
+#[cfg(target_arch = "wasm32")]
+mod wasm {
+    use super::choose;
+    use std::{cell::RefCell, fmt::Write};
+
+    #[derive(Default)]
+    struct Buffers {
+        input: Vec<u8>,
+        output: String,
+    }
+
+    thread_local! {
+        static BUFFERS: RefCell<Buffers> = RefCell::new(Buffers::default());
+    }
+
+    #[no_mangle]
+    pub extern "C" fn reserve(length: usize) -> *mut u8 {
+        BUFFERS.with_borrow_mut(|buffers| {
+            buffers.input.resize(length, 0);
+            buffers.input.as_mut_ptr()
+        })
+    }
+
+    #[no_mangle]
+    pub extern "C" fn run() -> i32 {
+        BUFFERS.with_borrow_mut(|Buffers { input, output }| {
+            output.clear();
+            let Ok(input) = std::str::from_utf8(input) else {
+                return -1;
+            };
+            let Some((args, models)) = input.split_once("\n\n") else {
+                return -1;
+            };
+            match choose(args, models) {
+                Ok(Some(model)) => {
+                    write!(output, "{}/{}", model.provider, model.id).unwrap();
+                    if let Some(variant) = model.variant {
+                        write!(output, "#{variant}").unwrap();
+                    }
+                    output.len() as i32
+                }
+                Ok(None) => 0,
+                Err(()) => -1,
+            }
+        })
+    }
+
+    #[no_mangle]
+    pub extern "C" fn output() -> *const u8 {
+        BUFFERS.with_borrow(|buffers| buffers.output.as_ptr())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHAIN: &str = "openai-codex/sol:high\ncursor/grok:high\nopenai-codex/luna:xhigh\nopencode-go/flash:max\n\nopenai\tsol\thigh\nopenai\tluna\txhigh\nopencode-go\tflash\tmax";
+
+    #[test]
+    fn selects_a_literal_colon_in_a_catalog_model_id() {
+        let input =
+            "openrouter/org/model:free\n\nopenrouter\torg/model\tfree\nopenrouter\torg/model:free";
+        let explicit =
+            "openrouter/org/model:free#\n\nopenrouter\torg/model\tfree\nopenrouter\torg/model:free";
+        assert_eq!(
+            choose("first-catalog", explicit),
+            Ok(Model::parse("openrouter/org/model:free", '#'))
+        );
+        assert_eq!(
+            choose("first-catalog", input),
+            Ok(Model::parse("openrouter/org/model#free", '#'))
+        );
+        assert_eq!(
+            choose("first", input),
+            Ok(Model::parse("openrouter/org/model#free", '#'))
+        );
+    }
+
+    #[test]
+    fn selects_an_explicit_catalog_model_id_containing_an_at_sign() {
+        let input = "other/model@release#\n\nother\tmodel@release";
+        assert!(choose("first-catalog", input)
+            .unwrap()
+            .is_some_and(|model| model.id == "model@release"));
+        let legacy = "other/model@release\n\nother\tmodel@release";
+        assert_eq!(choose("first", legacy), Ok(None));
+    }
+
+    #[test]
+    fn selects_a_provider_role_id_starting_with_an_at_sign() {
+        let input = "omp/@slow\nopenai-codex/sol:high\n\nomp\t@slow\thigh\nopenai\tsol\thigh";
+        assert_eq!(choose("first", input), Ok(Model::parse("omp/@slow", '#')));
+        let effort = "omp/@slow:high\n\nomp\t@slow\thigh";
+        assert_eq!(choose("first", effort), Ok(Model::parse("omp/@slow#high", '#')));
+        assert_eq!(
+            choose("next\nomp/@slow\nprovider.rate-limit", input),
+            Ok(Model::parse("openai/sol#high", '#'))
+        );
+    }
+
+    #[test]
+    fn next_skips_unavailable_without_wrapping() {
+        assert_eq!(
+            select(CHAIN, None, &[], false),
+            Model::parse("openai/sol#high", '#')
+        );
+        assert_eq!(
+            select(CHAIN, Model::parse("openai/sol", '#'), &[], false),
+            Model::parse("openai/luna#xhigh", '#')
+        );
+        assert_eq!(
+            select(
+                CHAIN,
+                Model::parse("opencode-go/flash#max", '#'),
+                &[],
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            select(CHAIN, Model::parse("openai/manual", '#'), &[], false),
+            None
+        );
+    }
+
+    #[test]
+    fn uses_exact_variant_from_catalog() {
+        let input = "cursor/grok:max\ncursor/grok:high\ncursor/other:off\n\ncursor\tgrok\tHigh\tHigh 500k\ncursor\tother\tNo Thinking";
+        assert_eq!(
+            select(input, None, &[], false),
+            Model::parse("cursor/grok#High", '#')
+        );
+        assert_eq!(
+            select(input, Model::parse("cursor/grok#High", '#'), &[], false),
+            Model::parse("cursor/other#No Thinking", '#')
+        );
+    }
+
+    #[test]
+    fn cooldown_blocks_all_efforts_of_a_model() {
+        let blocked = [Model::parse("openai/luna#low", '#').unwrap()];
+        assert_eq!(
+            select(CHAIN, Model::parse("openai/sol#high", '#'), &blocked, false),
+            Model::parse("opencode-go/flash#max", '#'),
+        );
+    }
+
+    #[test]
+    fn fallback_does_not_bypass_denials() {
+        assert!(can_fallback("provider.rate-limit"));
+        assert!(can_fallback("provider.timeout"));
+        for error in [
+            "provider.auth",
+            "provider.content-filter",
+            "provider.budget-limit",
+            "permission.rejected",
+            "tool.execution",
+            "unknown",
+        ] {
+            assert!(!can_fallback(error));
+        }
+    }
+
+    #[test]
+    fn automatic_default_fallback_does_not_replace_manual_model() {
+        let first = "next-default\nopenai/sol#high\nprovider.rate-limit";
+        let manual = "next-default\nopenai/luna#xhigh\nprovider.rate-limit";
+        assert_eq!(
+            choose(first, CHAIN),
+            Ok(Model::parse("openai/luna#xhigh", '#'))
+        );
+        assert_eq!(choose(manual, CHAIN), Ok(None));
+        assert_eq!(
+            choose("next\nopenai/sol#high\nprovider.auth", CHAIN),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn role_chain_selects_primary_then_falls_back_in_order() {
+        let role_chain =
+            "openai-codex/primary:high\nopenai-codex/backup:medium\n\nopenai\tprimary\thigh\nopenai\tbackup\tmedium";
+
+        assert_eq!(
+            choose("first", role_chain),
+            Ok(Model::parse("openai/primary#high", '#'))
+        );
+        assert_eq!(
+            choose(
+                "next\nopenai/primary#high\nprovider.rate-limit",
+                role_chain
+            ),
+            Ok(Model::parse("openai/backup#medium", '#'))
+        );
+    }
+
+}
