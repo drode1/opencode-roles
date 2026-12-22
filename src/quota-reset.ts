@@ -1,12 +1,3 @@
-const quotaErrors = new Set([
-  "provider.quota",
-  "provider.free-limit",
-  "provider.go-limit",
-  "provider.chatgpt-limit",
-  "provider.chatgpt-workspace-limit",
-  "provider.model-budget-limit",
-])
-
 const weekMs = 8 * 24 * 60 * 60 * 1000
 
 function positive(value: unknown): number | undefined {
@@ -39,19 +30,14 @@ function bodyDelay(body: string | undefined, now: number): number | undefined {
   if (seconds) return Math.min(seconds * 1000, weekMs)
   const resetsAt = positive(error.resets_at)
   // OpenCode Go reports its reset only as the upstream Retry-After header copied into the body.
-  if (!resetsAt) return retryAfter(record.headers, now)
+  if (!resetsAt) return retryAfter(record.headers ?? error.headers, now)
   return Math.min(Math.max(resetsAt * 1000 - now, 0), weekMs)
 }
 
 export function longerDelay(error: {
-  type: string
   retryAfterMs?: number
-  response?: { body?: string }
+  response?: { body?: string; headers?: unknown }
 }, now = Date.now()): number | undefined {
-  const reported = error.retryAfterMs && error.retryAfterMs > 0 ? error.retryAfterMs : undefined
-  if (!quotaErrors.has(error.type)) return reported
   const reset = bodyDelay(error.response?.body, now)
-  if (reported === undefined) return reset
-  if (reset === undefined) return reported
-  return Math.max(reported, reset)
+  return Math.max(positive(error.retryAfterMs) ?? 0, reset ?? 0, retryAfter(error.response?.headers, now) ?? 0) || undefined
 }

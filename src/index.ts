@@ -53,6 +53,22 @@ interface Failed {
   retryAfterMs?: number
 }
 
+interface ErrorInfo {
+  type: string
+  message?: string
+  status?: number
+  retryAfterMs?: number
+  response?: { body?: string; headers?: unknown }
+}
+
+interface RetryEvent {
+  sessionID: string
+  agent?: string
+  model: Model
+  error: ErrorInfo
+  decision: { retry: false } | { retry: true; delay: number }
+}
+
 type SelectionErrorCode = "unknown_role" | "invalid_model" | "session_busy" | "no_model"
 
 class SelectionError extends Error {
@@ -71,7 +87,12 @@ type SessionEvent = {
   type: typeof eventTypes[number]
   created: number
   location?: { directory: string }
-  data: { sessionID: string; model?: Model; error?: { type: string; retryAfterMs?: number; response?: { body?: string } } }
+  data: { sessionID: string; model?: Model; error?: ErrorInfo }
+}
+
+type SessionHook = {
+  (name: "prompt", callback: (input: { sessionID: string }) => Promise<void>): Promise<unknown>
+  (name: "retry", callback: (event: RetryEvent) => void | Promise<void>): Promise<unknown>
 }
 
 type Context = CodexRoutingContext & {
@@ -103,7 +124,7 @@ type Context = CodexRoutingContext & {
   session: {
     get(input: { sessionID: string }): Promise<Session>
     switchModel(input: { sessionID: string; model: Model }): Promise<void>
-    hook(name: "prompt", callback: (input: { sessionID: string }) => Promise<void>): Promise<unknown>
+    hook: SessionHook
   }
   command: {
     transform(callback: (editor: { add(command: {
@@ -133,6 +154,31 @@ function cooldownMs({ error, retryAfterMs }: Failed): number {
     case "provider.model-budget-limit": return 30 * 60_000
     default: return 5 * 60_000
   }
+}
+
+const rateLimitErrorTypes = new Set([
+  "provider.rate-limit",
+  "provider.quota",
+  "provider.free-limit",
+  "provider.go-limit",
+  "provider.chatgpt-limit",
+  "provider.chatgpt-workspace-limit",
+  "provider.model-budget-limit",
+])
+
+function fallbackError(error: ErrorInfo, retry: boolean): string | undefined {
+  const { type, status, message, response } = error
+  const text = [type, message, response?.body].join("\n")
+  if (status && status >= 400 && status < 500 && status !== 429 && status !== 408) return
+  const permanent = /provider\.(auth|budget-limit|content-filter|unsupported-operation)|permission\.rejected|denied|not[-_ ]found|invalid[-_ ](request|api[-_ ]key)|authentication|unauthorized|forbidden|"status(?:_?code)?"\s*:\s*(400|401|403|404|422)\b/i
+  if (permanent.test(text)) return
+  if (rateLimitErrorTypes.has(type)) return type
+  if (/insufficient[_ -]quota|quota[_ -](exceeded|exhausted)|usage[_ -]limit/i.test(text)) return "provider.quota"
+  if (status === 429 || /"status(?:_?code)?"\s*:\s*429\b|rate[-_ ]?limit|too many requests|resource[_ -]exhausted/i.test(text)) {
+    return "provider.rate-limit"
+  }
+  // Retry-After also occurs on 503. Only accelerate throttling, leaving other retries to OpenCode.
+  if (!retry && ["provider.transport", "provider.internal", "provider.timeout", "provider.no-route"].includes(type)) return type
 }
 
 function idle(session: Session): boolean {
@@ -519,39 +565,44 @@ export default {
     }
 
     // Returns false when the decision must wait for the next user prompt.
-    async function fallbackLocked(sessionID: string, failure: Failed | undefined, prompt: boolean): Promise<boolean> {
+    async function fallbackLocked(sessionID: string, failure: Failed | undefined, prompt: boolean, retry?: RetryEvent): Promise<boolean> {
       try {
+        if (retry) await roleSettings.refresh()
         const bound = await ctx.storage.get(sessionID) as Selection | undefined
         if (bound?.role === "off") return true
         const fallback = roleSettings.fallbackEnabled()
-        const revert = fallback && roleSettings.fallbackRevert() !== "never" ? bound?.primary : undefined
+        const revert = !retry && fallback && roleSettings.fallbackRevert() !== "never" ? bound?.primary : undefined
         if (!agentRoles.size && !failure && !revert) return true
 
         const session = await ctx.session.get({ sessionID })
-        if (!idle(session)) return false
+        if (!retry && !idle(session)) return false
         const currentModel = session.model && modelRef(session.model)
         async function unchanged() {
           const [latest, latestBound] = await Promise.all([ctx.session.get({ sessionID }), ctx.storage.get(sessionID)])
-          return idle(latest) && latest.time.idle?.valueOf() === session.time.idle?.valueOf()
+          return (retry !== undefined || idle(latest)) && latest.time.idle?.valueOf() === session.time.idle?.valueOf()
             && latest.agent === session.agent
             && (latest.model && modelRef(latest.model)) === currentModel
             && JSON.stringify(latestBound) === JSON.stringify(bound)
         }
 
-        const agent = session.agent
+        if (retry?.agent && session.agent && retry.agent !== session.agent) return true
+        const agent = session.agent ?? retry?.agent
         const automaticRole = agent && agentRoles.get(agent)
         const agentChanged = bound?.agent !== undefined && (bound.agent !== agent || bound.role !== automaticRole)
-        // Binding an agent role belongs to the next user prompt.
-        if (!prompt && (agentChanged || (agent && automaticRole && !bound))) return false
+        // A subagent can reach retry before its first user prompt.
+        if (retry && agentChanged) return true
+        if (!retry && !prompt && (agentChanged || (agent && automaticRole && !bound))) return false
         if (agent && automaticRole && (!bound || agentChanged)) {
           if (currentModel !== undefined && currentModel !== bound?.model) {
             // An explicitly chosen model wins over the model configured in the agent's frontmatter.
             const configured = (await ctx.agent.get({ agentID: agent })).data.model
             if (!configured || modelRef(configured) !== currentModel) return true
           }
-          const next = await select(ctx, roleSettings.configuredChain(automaticRole)!, ["first"])
-          if (next && await unchanged()) await apply(sessionID, next, { role: automaticRole, agent })
-          return true
+          if (!retry) {
+            const next = await select(ctx, roleSettings.configuredChain(automaticRole)!, ["first"])
+            if (next && await unchanged()) await apply(sessionID, next, { role: automaticRole, agent })
+            return true
+          }
         }
         if (agentChanged) {
           if (await unchanged()) {
@@ -561,10 +612,11 @@ export default {
           return true
         }
         if (!fallback || (!failure && !revert) || (bound && bound.model !== currentModel)) return true
-        if (!prompt && session.outcome !== "failed") return false
+        if (!retry && !prompt && session.outcome !== "failed") return false
         const now = Date.now()
         const cooldowns = Object.fromEntries(Object.entries(bound?.cooldowns ?? {}).filter(([, until]) => until > now))
-        const role = bound?.role ?? "default"
+        const role = bound?.role ?? automaticRole ?? "default"
+        const roleAgent = bound ? bound.agent : automaticRole ? agent : undefined
         let primary = bound?.primary
         let next: Model | undefined
         if (revert && !cooldowns[`${revert.providerID}/${revert.id}`]) {
@@ -576,24 +628,25 @@ export default {
             primary = undefined
           }
         }
-        if (!next && failure && session.outcome === "failed") {
+        if (!next && failure && (retry || session.outcome === "failed")) {
           const failed = failure.model
           if (session.model && (session.model.providerID !== failed.providerID || session.model.id !== failed.id
             || (session.model.variant && session.model.variant !== "default" && session.model.variant !== failed.variant))) return true
           const chain = roleSettings.configuredChain(role)
           if (!chain) return true
+          cooldowns[`${failed.providerID}/${failed.id}`] = failure.failedAt + cooldownMs(failure)
           next = await select(ctx, chain, [
             bound ? "next" : "next-default", modelRef(failed), failure.error, ...Object.keys(cooldowns),
           ])
           if (!next) return true
           primary ??= failed
-          cooldowns[`${failed.providerID}/${failed.id}`] = failure.failedAt + cooldownMs(failure)
         }
         if (!next) return true
         if (await unchanged()) {
           await apply(sessionID, next, {
-            role, ...(bound?.agent ? { agent: bound.agent } : {}), ...(primary ? { primary } : {}), cooldowns,
+            role, ...(roleAgent ? { agent: roleAgent } : {}), ...(primary ? { primary } : {}), cooldowns,
           }, true)
+          if (retry) retry.decision = { retry: true, delay: 0 }
         }
         return true
       } catch (error) {
@@ -602,6 +655,18 @@ export default {
       }
     }
 
+    await ctx.session.hook("retry", async (event: RetryEvent) => {
+      // Account routing may already have selected another credential for this model.
+      if (forgetAccount && event.model.providerID === "openai" && event.decision.retry && event.decision.delay === 0) return
+      const error = fallbackError(event.error, true)
+      if (!error) return
+      await locked(event.sessionID, async () => {
+        const failedAt = Date.now()
+        await fallbackLocked(event.sessionID, {
+          model: event.model, error, failedAt, retryAfterMs: longerDelay(event.error, failedAt),
+        }, false, event)
+      })
+    })
     await ctx.session.hook("prompt", (event) => locked(event.sessionID, () => promptHook(event)))
 
     void (async () => {
@@ -625,7 +690,9 @@ export default {
         active.delete(sessionID)
         pending.delete(sessionID)
         if (event.type === "session.execution.failed" && failed && error) {
-          const failure = { model: failed, error: error.type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) }
+          const type = fallbackError(error, false)
+          if (!type) continue
+          const failure = { model: failed, error: type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) }
           pending.set(sessionID, failure)
           // OpenCode runs the prompt hook only for user prompts. Synthetic inputs from plugins and goals
           // start the next turn without it, so leave the failed model before that turn starts.

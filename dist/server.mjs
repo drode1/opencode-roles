@@ -217,14 +217,6 @@ async function setupCodexAccounts(ctx, order) {
 }
 
 // src/quota-reset.ts
-var quotaErrors2 = new Set([
-  "provider.quota",
-  "provider.free-limit",
-  "provider.go-limit",
-  "provider.chatgpt-limit",
-  "provider.chatgpt-workspace-limit",
-  "provider.model-budget-limit"
-]);
 var weekMs = 8 * 24 * 60 * 60 * 1000;
 function positive(value) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
@@ -261,19 +253,12 @@ function bodyDelay(body, now) {
     return Math.min(seconds * 1000, weekMs);
   const resetsAt = positive(error.resets_at);
   if (!resetsAt)
-    return retryAfter(record.headers, now);
+    return retryAfter(record.headers ?? error.headers, now);
   return Math.min(Math.max(resetsAt * 1000 - now, 0), weekMs);
 }
 function longerDelay(error, now = Date.now()) {
-  const reported = error.retryAfterMs && error.retryAfterMs > 0 ? error.retryAfterMs : undefined;
-  if (!quotaErrors2.has(error.type))
-    return reported;
   const reset = bodyDelay(error.response?.body, now);
-  if (reported === undefined)
-    return reset;
-  if (reset === undefined)
-    return reported;
-  return Math.max(reported, reset);
+  return Math.max(positive(error.retryAfterMs) ?? 0, reset ?? 0, retryAfter(error.response?.headers, now) ?? 0) || undefined;
 }
 
 // src/role-settings.ts
@@ -753,6 +738,34 @@ function cooldownMs({ error, retryAfterMs }) {
       return 5 * 60000;
   }
 }
+var rateLimitErrorTypes = new Set([
+  "provider.rate-limit",
+  "provider.quota",
+  "provider.free-limit",
+  "provider.go-limit",
+  "provider.chatgpt-limit",
+  "provider.chatgpt-workspace-limit",
+  "provider.model-budget-limit"
+]);
+function fallbackError(error, retry) {
+  const { type, status, message, response } = error;
+  const text = [type, message, response?.body].join(`
+`);
+  if (status && status >= 400 && status < 500 && status !== 429 && status !== 408)
+    return;
+  const permanent = /provider\.(auth|budget-limit|content-filter|unsupported-operation)|permission\.rejected|denied|not[-_ ]found|invalid[-_ ](request|api[-_ ]key)|authentication|unauthorized|forbidden|"status(?:_?code)?"\s*:\s*(400|401|403|404|422)\b/i;
+  if (permanent.test(text))
+    return;
+  if (rateLimitErrorTypes.has(type))
+    return type;
+  if (/insufficient[_ -]quota|quota[_ -](exceeded|exhausted)|usage[_ -]limit/i.test(text))
+    return "provider.quota";
+  if (status === 429 || /"status(?:_?code)?"\s*:\s*429\b|rate[-_ ]?limit|too many requests|resource[_ -]exhausted/i.test(text)) {
+    return "provider.rate-limit";
+  }
+  if (!retry && ["provider.transport", "provider.internal", "provider.timeout", "provider.no-route"].includes(type))
+    return type;
+}
 function idle(session) {
   return session.time.busy === undefined || Number(session.time.busy) <= Number(session.time.idle);
 }
@@ -1118,27 +1131,33 @@ var src_default = {
       pending.delete(sessionID);
       await fallbackLocked(sessionID, failure, true);
     }
-    async function fallbackLocked(sessionID, failure, prompt) {
+    async function fallbackLocked(sessionID, failure, prompt, retry) {
       try {
+        if (retry)
+          await roleSettings.refresh();
         const bound = await ctx.storage.get(sessionID);
         if (bound?.role === "off")
           return true;
         const fallback = roleSettings.fallbackEnabled();
-        const revert = fallback && roleSettings.fallbackRevert() !== "never" ? bound?.primary : undefined;
+        const revert = !retry && fallback && roleSettings.fallbackRevert() !== "never" ? bound?.primary : undefined;
         if (!agentRoles.size && !failure && !revert)
           return true;
         const session = await ctx.session.get({ sessionID });
-        if (!idle(session))
+        if (!retry && !idle(session))
           return false;
         const currentModel = session.model && modelRef(session.model);
         async function unchanged() {
           const [latest, latestBound] = await Promise.all([ctx.session.get({ sessionID }), ctx.storage.get(sessionID)]);
-          return idle(latest) && latest.time.idle?.valueOf() === session.time.idle?.valueOf() && latest.agent === session.agent && (latest.model && modelRef(latest.model)) === currentModel && JSON.stringify(latestBound) === JSON.stringify(bound);
+          return (retry !== undefined || idle(latest)) && latest.time.idle?.valueOf() === session.time.idle?.valueOf() && latest.agent === session.agent && (latest.model && modelRef(latest.model)) === currentModel && JSON.stringify(latestBound) === JSON.stringify(bound);
         }
-        const agent = session.agent;
+        if (retry?.agent && session.agent && retry.agent !== session.agent)
+          return true;
+        const agent = session.agent ?? retry?.agent;
         const automaticRole = agent && agentRoles.get(agent);
         const agentChanged = bound?.agent !== undefined && (bound.agent !== agent || bound.role !== automaticRole);
-        if (!prompt && (agentChanged || agent && automaticRole && !bound))
+        if (retry && agentChanged)
+          return true;
+        if (!retry && !prompt && (agentChanged || agent && automaticRole && !bound))
           return false;
         if (agent && automaticRole && (!bound || agentChanged)) {
           if (currentModel !== undefined && currentModel !== bound?.model) {
@@ -1146,10 +1165,12 @@ var src_default = {
             if (!configured || modelRef(configured) !== currentModel)
               return true;
           }
-          const next = await select(ctx, roleSettings.configuredChain(automaticRole), ["first"]);
-          if (next && await unchanged())
-            await apply(sessionID, next, { role: automaticRole, agent });
-          return true;
+          if (!retry) {
+            const next = await select(ctx, roleSettings.configuredChain(automaticRole), ["first"]);
+            if (next && await unchanged())
+              await apply(sessionID, next, { role: automaticRole, agent });
+            return true;
+          }
         }
         if (agentChanged) {
           if (await unchanged()) {
@@ -1160,11 +1181,12 @@ var src_default = {
         }
         if (!fallback || !failure && !revert || bound && bound.model !== currentModel)
           return true;
-        if (!prompt && session.outcome !== "failed")
+        if (!retry && !prompt && session.outcome !== "failed")
           return false;
         const now = Date.now();
         const cooldowns = Object.fromEntries(Object.entries(bound?.cooldowns ?? {}).filter(([, until]) => until > now));
-        const role = bound?.role ?? "default";
+        const role = bound?.role ?? automaticRole ?? "default";
+        const roleAgent = bound ? bound.agent : automaticRole ? agent : undefined;
         let primary = bound?.primary;
         let next;
         if (revert && !cooldowns[`${revert.providerID}/${revert.id}`]) {
@@ -1174,13 +1196,14 @@ var src_default = {
             primary = undefined;
           }
         }
-        if (!next && failure && session.outcome === "failed") {
+        if (!next && failure && (retry || session.outcome === "failed")) {
           const failed = failure.model;
           if (session.model && (session.model.providerID !== failed.providerID || session.model.id !== failed.id || session.model.variant && session.model.variant !== "default" && session.model.variant !== failed.variant))
             return true;
           const chain = roleSettings.configuredChain(role);
           if (!chain)
             return true;
+          cooldowns[`${failed.providerID}/${failed.id}`] = failure.failedAt + cooldownMs(failure);
           next = await select(ctx, chain, [
             bound ? "next" : "next-default",
             modelRef(failed),
@@ -1190,17 +1213,18 @@ var src_default = {
           if (!next)
             return true;
           primary ??= failed;
-          cooldowns[`${failed.providerID}/${failed.id}`] = failure.failedAt + cooldownMs(failure);
         }
         if (!next)
           return true;
         if (await unchanged()) {
           await apply(sessionID, next, {
             role,
-            ...bound?.agent ? { agent: bound.agent } : {},
+            ...roleAgent ? { agent: roleAgent } : {},
             ...primary ? { primary } : {},
             cooldowns
           }, true);
+          if (retry)
+            retry.decision = { retry: true, delay: 0 };
         }
         return true;
       } catch (error) {
@@ -1208,6 +1232,22 @@ var src_default = {
         return false;
       }
     }
+    await ctx.session.hook("retry", async (event) => {
+      if (forgetAccount && event.model.providerID === "openai" && event.decision.retry && event.decision.delay === 0)
+        return;
+      const error = fallbackError(event.error, true);
+      if (!error)
+        return;
+      await locked(event.sessionID, async () => {
+        const failedAt = Date.now();
+        await fallbackLocked(event.sessionID, {
+          model: event.model,
+          error,
+          failedAt,
+          retryAfterMs: longerDelay(event.error, failedAt)
+        }, false, event);
+      });
+    });
     await ctx.session.hook("prompt", (event) => locked(event.sessionID, () => promptHook(event)));
     (async () => {
       for await (const event of ctx.event.subscribe({ types: eventTypes, signal: controller.signal })) {
@@ -1232,7 +1272,10 @@ var src_default = {
         active.delete(sessionID);
         pending.delete(sessionID);
         if (event.type === "session.execution.failed" && failed && error) {
-          const failure = { model: failed, error: error.type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) };
+          const type = fallbackError(error, false);
+          if (!type)
+            continue;
+          const failure = { model: failed, error: type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) };
           pending.set(sessionID, failure);
           locked(sessionID, async () => {
             if (pending.get(sessionID) === failure && await fallbackLocked(sessionID, failure, false) && pending.get(sessionID) === failure)

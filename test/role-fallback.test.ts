@@ -103,3 +103,133 @@ test("an OpenCode Go limit moves the role session to the next model without a us
   // The Go reset is days away: the exhausted model must not come back after the generic 30 minute cooldown.
   expect(bound.cooldowns["opencode-go/deepseek-v4.1-flash"]).toBe(failedAt + 8 * 24 * 60 * 60 * 1000)
 })
+
+const haiku = { providerID: "anthropic", id: "claude-haiku-5-5", variant: "low" }
+const composer = { providerID: "cursor", id: "composer-2.5", variant: "Standard" }
+const flash = { providerID: "opencode", id: "deepseek-v4.1-flash-free", variant: "low" }
+const go = { providerID: "opencode-go", id: "deepseek-v4.1-flash", variant: "low" }
+const limited = { type: "provider.rate-limit", status: 429, message: "This request would exceed your account's rate limit" }
+
+async function retrySession(policy = "cooldown-expiry", fallback = true) {
+  const sessionID = "ses_child"
+  const agent = "activecollab-mr-agent"
+  const session = { agent, parentID: "ses_parent", model: haiku, time: { busy: 2, idle: 1 } }
+  const values = new Map()
+  const hooks = new Map()
+  const switches: Model[] = []
+  const models = [haiku, composer, flash, go]
+  const dispose = await plugin.setup({
+    options: {
+      roles: { light: models.map(m => `${m.providerID}/${m.id}:${m.variant}`) },
+      agentRoles: { [agent]: "light" }, fallback, fallbackRevertPolicy: policy,
+    },
+    location: { directory: "/work" },
+    agent: { get: async () => ({ data: { model: haiku } }) },
+    model: { list: async () => ({ data: models.map(m => ({
+      ...m, enabled: true, status: "active", variants: [{ id: m.variant }],
+    })) }) },
+    event: { subscribe: () => channel() },
+    rpc: { register: async () => ({ events: { emit: async () => {} } }) },
+    storage: {
+      get: async (key: string) => values.get(key),
+      set: async (key: string, value: unknown) => { values.set(key, value) },
+      remove: async (key: string) => { values.delete(key) },
+    },
+    session: {
+      get: async () => structuredClone(session),
+      switchModel: async ({ sessionID: id, model }: { sessionID: string; model: typeof haiku }) => {
+        expect(id).toBe(sessionID)
+        switches.push(model)
+        session.model = model
+      },
+      hook: async (name: string, fn: unknown) => { hooks.set(name, fn) },
+    },
+    command: { transform: async () => {} },
+  })
+  return {
+    session, switches, dispose, state: () => values.get(sessionID),
+    async retry(error: unknown, model = session.model) {
+      const event = { sessionID, agent, model, error, attempt: 2, decision: { retry: true, delay: 285000 } }
+      await hooks.get("retry")(event)
+      return event.decision.delay
+    },
+    async prompt(text = "continue") {
+      session.time.idle = 3
+      await hooks.get("prompt")({ sessionID, prompt: { text } })
+    },
+  }
+}
+
+test("busy subagent with configured primary switches on retry without a prompt or failed event", async () => {
+  const ctx = await retrySession()
+  const now = Date.now()
+  expect(await ctx.retry({ ...limited, retryAfterMs: 285000 })).toBe(0)
+  expect(ctx.switches).toEqual([composer])
+  expect(ctx.state().primary).toEqual(haiku)
+  expect(ctx.state().cooldowns["anthropic/claude-haiku-5-5"]).toBeGreaterThanOrEqual(now + 285000)
+  expect(await ctx.retry(limited, haiku)).toBe(285000)
+  expect(await ctx.retry({ type: "provider.internal", status: 429 })).toBe(0)
+  expect(ctx.state().primary).toEqual(haiku)
+  expect(await ctx.retry({ type: "provider.unknown", response: { body: limited.message } })).toBe(0)
+  expect(await ctx.retry(limited)).toBe(285000)
+  await ctx.prompt()
+  expect(ctx.switches).toEqual([composer, flash, go])
+  ctx.state().cooldowns["anthropic/claude-haiku-5-5"] = Date.now() - 1
+  await ctx.prompt()
+  expect(ctx.switches).toEqual([composer, flash, go, haiku])
+  ctx.dispose()
+})
+
+test("body quota and Retry-After override shorter delay; never keeps fallback", async () => {
+  const ctx = await retrySession("never")
+  const now = Date.now()
+  const body = JSON.stringify({ error: { code: "insufficient_quota" }, headers: { "Retry-After": "300" } })
+  expect(await ctx.retry({ type: "provider.unknown", response: { body }, retryAfterMs: 100 })).toBe(0)
+  expect(ctx.state().cooldowns["anthropic/claude-haiku-5-5"]).toBeGreaterThanOrEqual(now + 300000)
+  ctx.state().cooldowns = {}
+  await ctx.prompt()
+  expect(ctx.switches).toEqual([composer])
+  ctx.dispose()
+})
+
+test("permanent errors, unrelated retries, manual selection and disabled fallback keep the decision", async () => {
+  const ctx = await retrySession()
+  for (const error of [
+    { type: "provider.auth", status: 429 }, { type: "provider.denied" },
+    { type: "provider.model-not-found" }, { type: "provider.invalid-request" },
+    { type: "provider.internal", status: 403, message: "rate limit" },
+    { type: "provider.internal", status: 503 },
+    { type: "provider.unknown", response: { body: "invalid_request_error: rate limit" } },
+  ]) expect(await ctx.retry({ ...error, retryAfterMs: 1000 })).toBe(285000)
+  ctx.session.model = composer
+  expect(await ctx.retry(limited, haiku)).toBe(285000)
+  expect(ctx.switches).toEqual([])
+  ctx.dispose()
+  const disabled = await retrySession("never", false)
+  expect(await disabled.retry(limited)).toBe(285000)
+  expect(disabled.switches).toEqual([])
+  disabled.dispose()
+})
+
+test("retry preserves the one-shot restore marker", async () => {
+  const ctx = await retrySession()
+  ctx.session.model = flash
+  await ctx.prompt("@light task")
+  expect(await ctx.retry({ type: "provider.rate-limit" })).toBe(0)
+  expect(ctx.state().oneShot.previousModel).toEqual(flash)
+  await ctx.prompt()
+  expect(ctx.session.model).toEqual(flash)
+  ctx.dispose()
+})
+
+test("manual model change after binding wins over a late retry", async () => {
+  const ctx = await retrySession()
+  await ctx.prompt()
+  expect(ctx.state().model).toBe("anthropic/claude-haiku-5-5#low")
+  ctx.session.model = composer
+  expect(await ctx.retry(limited, haiku)).toBe(285000)
+  expect(await ctx.retry(limited)).toBe(285000)
+  expect(ctx.switches).toEqual([haiku])
+  expect(ctx.session.model).toEqual(composer)
+  ctx.dispose()
+})
