@@ -64,7 +64,7 @@ Grant the `process` permission (to run the helper) and `server-write` (to talk t
 - After saving, the editor compares the chains with Roles Server. If the server has not applied the settings yet, reload the roles before editing again.
 - `/role` sets or clears the role of the current chat on its server.
 
-With fallback enabled, Roles handles HTTP 429 and quota errors before OpenCode retries the request. In both parent and child sessions, Roles switches to the next available model in the role and requests an immediate retry. If no replacement is available, OpenCode keeps its original retry decision.
+With fallback enabled, Roles handles HTTP 429 and quota errors before OpenCode retries the request. In both parent and child sessions, Roles switches to the next available model in the role and requests an immediate retry. If no replacement is available, OpenCode keeps its original retry decision. For a bound role, Roles remembers the last model’s cooldown even when the chain is exhausted. A failure older than the current step or explicitly attributed to a different model cannot advance the chain or end a one-shot role.
 
 The cooldown accounts for `Retry-After` and `retryAfterMs`. With `fallbackRevertPolicy: "cooldown-expiry"`, the next user prompt after the cooldown restores the original model if available. With `"never"`, Roles stays on the fallback model. Authentication errors, access denials and invalid requests do not trigger a switch.
 

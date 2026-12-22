@@ -110,25 +110,35 @@ const flash = { providerID: "opencode", id: "deepseek-v4.1-flash-free", variant:
 const go = { providerID: "opencode-go", id: "deepseek-v4.1-flash", variant: "low" }
 const limited = { type: "provider.rate-limit", status: 429, message: "This request would exceed your account's rate limit" }
 
-async function retrySession(policy = "cooldown-expiry", fallback = true) {
+const implement = [
+  { ...flash, variant: "high" }, { ...go, variant: "high" }, { ...haiku, variant: "medium" }, composer,
+]
+
+async function retrySession(policy = "cooldown-expiry", fallback = true, role = "light") {
   const sessionID = "ses_child"
-  const agent = "activecollab-mr-agent"
-  const session = { agent, parentID: "ses_parent", model: haiku, time: { busy: 2, idle: 1 } }
+  const agent = role === "light" ? "activecollab-mr-agent" : "ai-review-fixer-agent"
+  const models = role === "light" ? [haiku, composer, flash, go] : implement
+  const session = { agent, parentID: "ses_parent", model: models[0], outcome: "", time: { busy: 2, idle: 1 } }
+  const events = channel<unknown>()
+  const disabled: Model[] = []
+  let onList: (() => void) | undefined
   const values = new Map()
   const hooks = new Map()
   const switches: Model[] = []
-  const models = [haiku, composer, flash, go]
   const dispose = await plugin.setup({
     options: {
-      roles: { light: models.map(m => `${m.providerID}/${m.id}:${m.variant}`) },
-      agentRoles: { [agent]: "light" }, fallback, fallbackRevertPolicy: policy,
+      roles: { default: ["other/default"], [role]: models.map(m => `${m.providerID}/${m.id}:${m.variant}`) },
+      agentRoles: { [agent]: role }, fallback, fallbackRevertPolicy: policy,
     },
     location: { directory: "/work" },
-    agent: { get: async () => ({ data: { model: haiku } }) },
-    model: { list: async () => ({ data: models.map(m => ({
-      ...m, enabled: true, status: "active", variants: [{ id: m.variant }],
-    })) }) },
-    event: { subscribe: () => channel() },
+    agent: { get: async () => ({ data: { model: models[0] } }) },
+    model: { list: async () => {
+      onList?.()
+      return { data: models.map(m => ({
+        ...m, enabled: !disabled.includes(m), status: "active", variants: [{ id: m.variant }],
+      })) }
+    } },
+    event: { subscribe: () => events },
     rpc: { register: async () => ({ events: { emit: async () => {} } }) },
     storage: {
       get: async (key: string) => values.get(key),
@@ -147,7 +157,17 @@ async function retrySession(policy = "cooldown-expiry", fallback = true) {
     command: { transform: async () => {} },
   })
   return {
-    session, switches, dispose, state: () => values.get(sessionID),
+    session, switches, dispose, disabled, state: () => values.get(sessionID),
+    onList(fn: () => void) { onList = fn },
+    async step(created: number) {
+      events.push({ type: "session.step.started", created, location: { directory: "/work" }, data: { sessionID, model: session.model } })
+      await new Promise(resolve => setImmediate(resolve))
+    },
+    async failed(created: number, error: unknown, model?: Model) {
+      session.outcome = "failed"
+      events.push({ type: "session.execution.failed", created, data: { sessionID, error, model } })
+      await new Promise(resolve => setImmediate(resolve))
+    },
     async retry(error: unknown, model = session.model) {
       const event = { sessionID, agent, model, error, attempt: 2, decision: { retry: true, delay: 285000 } }
       await hooks.get("retry")(event)
@@ -231,5 +251,136 @@ test("manual model change after binding wins over a late retry", async () => {
   expect(await ctx.retry(limited)).toBe(285000)
   expect(ctx.switches).toEqual([haiku])
   expect(ctx.session.model).toEqual(composer)
+  ctx.dispose()
+})
+
+test("a late failure cannot consume a newer step, including after retry", async () => {
+  const ctx = await retrySession()
+  await ctx.prompt()
+  await ctx.step(10)
+  await ctx.retry(limited)
+  await ctx.step(30)
+  await ctx.failed(20, limited)
+  expect(ctx.switches).toEqual([haiku, composer])
+  await ctx.failed(35, limited, haiku)
+  expect(ctx.switches).toEqual([haiku, composer])
+  await ctx.failed(40, limited)
+  expect(ctx.switches).toEqual([haiku, composer, flash])
+  ctx.dispose()
+})
+
+test("a failure from before the current step does not end a one-shot selection", async () => {
+  const ctx = await retrySession()
+  ctx.session.model = flash
+  await ctx.prompt("@light task")
+  await ctx.step(30)
+  await ctx.failed(20, limited)
+  expect(ctx.session.model).toEqual(haiku)
+  expect(ctx.state().oneShot.previousModel).toEqual(flash)
+  await ctx.failed(40, limited)
+  expect(ctx.session.model).toEqual(flash)
+  expect(ctx.state()).toBeUndefined()
+  ctx.dispose()
+})
+
+test("last exhausted model stays blocked after the primary becomes available again", async () => {
+  const ctx = await retrySession()
+  for (let i = 0; i < 3; i++) expect(await ctx.retry(limited)).toBe(0)
+  expect(await ctx.retry({ ...limited, retryAfterMs: 600000 })).toBe(285000)
+  expect(ctx.switches).toEqual([composer, flash, go])
+  ctx.state().cooldowns["anthropic/claude-haiku-5-5"] = Date.now() - 1
+  await ctx.prompt()
+  expect(ctx.session.model).toEqual(haiku)
+  expect(await ctx.retry(limited)).toBe(285000)
+  expect(ctx.switches).toEqual([composer, flash, go, haiku])
+  ctx.dispose()
+})
+
+test("busy implement keeps effort, priority and the original decision when exhausted", async () => {
+  const ctx = await retrySession("cooldown-expiry", true, "implement")
+  expect(await ctx.retry({ type: "provider.go-active" })).toBe(285000)
+  expect(await ctx.retry({ type: "provider.no-route" })).toBe(285000)
+  expect(await ctx.retry({ type: "provider.go-active", status: 429 })).toBe(0)
+  expect(await ctx.retry({ type: "provider.go-limit" })).toBe(0)
+  expect(await ctx.retry(limited)).toBe(0)
+  expect(await ctx.retry(limited)).toBe(285000)
+  expect(ctx.switches).toEqual([implement[1], implement[2], composer])
+  expect(ctx.state().role).toBe("implement")
+  ctx.dispose()
+})
+
+test("no available replacement leaves the host decision and role untouched", async () => {
+  const ctx = await retrySession("cooldown-expiry", true, "implement")
+  ctx.disabled.push(...implement)
+  expect(await ctx.retry(limited)).toBe(285000)
+  expect(ctx.state()).toBeUndefined()
+  expect(ctx.switches).toEqual([])
+  ctx.dispose()
+})
+
+test("only attributed failures trigger fallback after a step", async () => {
+  for (const [error, moves] of [
+    [{ type: "provider.go-active", status: 429 }, true],
+    [{ type: "provider.go-active" }, false],
+    [{ type: "provider.go-limit" }, true],
+    [{ type: "provider.auth", status: 429 }, false],
+    [{ type: "provider.no-route" }, true],
+  ] as const) {
+    const ctx = await retrySession("cooldown-expiry", true, "implement")
+    await ctx.prompt()
+    await ctx.failed(10, error, implement[0])
+    expect(ctx.session.model).toEqual(implement[0])
+    await ctx.step(20)
+    await ctx.failed(30, error)
+    expect(ctx.session.model).toEqual(implement[moves ? 1 : 0])
+    ctx.dispose()
+  }
+})
+test("stale failures do not restore a one-shot early with fallback disabled", async () => {
+  const ctx = await retrySession("cooldown-expiry", false)
+  ctx.session.model = flash
+  await ctx.prompt("@light task")
+  await ctx.step(30)
+  await ctx.failed(20, limited)
+  expect(ctx.session.model).toEqual(haiku)
+  await ctx.failed(40, limited)
+  expect(ctx.session.model).toEqual(flash)
+  expect(ctx.state()).toBeUndefined()
+  ctx.dispose()
+})
+
+test("a late failure after retry does not advance the replacement a second time", async () => {
+  const ctx = await retrySession()
+  await ctx.prompt()
+  await ctx.step(10)
+  expect(await ctx.retry(limited)).toBe(0)
+  ctx.state().cooldowns["anthropic/claude-haiku-5-5"] = Date.now() - 1
+  await ctx.failed(20, limited)
+  expect(ctx.switches).toEqual([haiku, composer])
+  ctx.dispose()
+})
+
+test("a manual switch during the last lookup prevents a cooldown write", async () => {
+  const ctx = await retrySession()
+  for (let i = 0; i < 3; i++) expect(await ctx.retry(limited)).toBe(0)
+  const before = structuredClone(ctx.state())
+  ctx.onList(() => { ctx.session.model = flash })
+  expect(await ctx.retry(limited)).toBe(285000)
+  expect(ctx.state()).toEqual(before)
+  expect(ctx.session.model).toEqual(flash)
+  ctx.dispose()
+})
+test("a fresh failure blocks the replacement even when the primary can return", async () => {
+  const ctx = await retrySession()
+  expect(await ctx.retry(limited)).toBe(0)
+  ctx.state().cooldowns["anthropic/claude-haiku-5-5"] = Date.now() - 1
+  ctx.session.time.idle = 3
+  const now = Date.now()
+  await ctx.step(now)
+  await ctx.failed(now, { ...limited, response: { headers: { "Retry-After": "120" } } })
+  expect(ctx.session.model).toEqual(haiku)
+  expect(ctx.state().cooldowns["cursor/composer-2.5"]).toBe(now + 120000)
+  expect(await ctx.retry(limited)).toBe(0)
+  expect(ctx.switches).toEqual([composer, haiku, flash])
   ctx.dispose()
 })

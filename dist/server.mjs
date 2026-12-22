@@ -1183,10 +1183,17 @@ var src_default = {
           return true;
         if (!retry && !prompt && session.outcome !== "failed")
           return false;
+        if (failure && session.model && (session.model.providerID !== failure.model.providerID || session.model.id !== failure.model.id || session.model.variant && session.model.variant !== "default" && session.model.variant !== failure.model.variant))
+          return true;
         const now = Date.now();
         const cooldowns = Object.fromEntries(Object.entries(bound?.cooldowns ?? {}).filter(([, until]) => until > now));
         const role = bound?.role ?? automaticRole ?? "default";
         const roleAgent = bound ? bound.agent : automaticRole ? agent : undefined;
+        const attempt = retry || session.outcome === "failed" ? failure : undefined;
+        if (attempt) {
+          const key = `${attempt.model.providerID}/${attempt.model.id}`;
+          cooldowns[key] = Math.max(cooldowns[key] ?? 0, attempt.failedAt + cooldownMs(attempt));
+        }
         let primary = bound?.primary;
         let next;
         if (revert && !cooldowns[`${revert.providerID}/${revert.id}`]) {
@@ -1196,22 +1203,23 @@ var src_default = {
             primary = undefined;
           }
         }
-        if (!next && failure && (retry || session.outcome === "failed")) {
-          const failed = failure.model;
-          if (session.model && (session.model.providerID !== failed.providerID || session.model.id !== failed.id || session.model.variant && session.model.variant !== "default" && session.model.variant !== failed.variant))
-            return true;
+        if (!next && attempt) {
+          const failed = attempt.model;
           const chain = roleSettings.configuredChain(role);
           if (!chain)
             return true;
-          cooldowns[`${failed.providerID}/${failed.id}`] = failure.failedAt + cooldownMs(failure);
           next = await select(ctx, chain, [
             bound ? "next" : "next-default",
             modelRef(failed),
-            failure.error,
+            attempt.error,
             ...Object.keys(cooldowns)
           ]);
-          if (!next)
+          if (!next) {
+            if (bound && cooldowns[`${failed.providerID}/${failed.id}`] > now && await unchanged()) {
+              await ctx.storage.set(sessionID, { ...bound, cooldowns });
+            }
             return true;
+          }
           primary ??= failed;
         }
         if (!next)
@@ -1252,30 +1260,33 @@ var src_default = {
     (async () => {
       for await (const event of ctx.event.subscribe({ types: eventTypes, signal: controller.signal })) {
         const { sessionID, model, error } = event.data;
-        if (event.type !== "session.step.started")
-          forgetAccount?.(sessionID);
+        const step = active.get(sessionID);
+        if (event.type === "session.step.started") {
+          if (model && event.location?.directory === ctx.location.directory && (!step || event.created >= step.created)) {
+            active.set(sessionID, { model, created: event.created });
+            pending.delete(sessionID);
+          }
+          continue;
+        }
+        if (event.type === "session.execution.failed" && step && (event.created < step.created || model && modelRef(model) !== modelRef(step.model)))
+          continue;
+        forgetAccount?.(sessionID);
+        active.delete(sessionID);
+        pending.delete(sessionID);
         if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed" || event.type === "session.execution.interrupted") {
           const bound = await ctx.storage.get(sessionID);
           if (bound?.oneShot) {
             await locked(sessionID, () => restoreLocked(sessionID));
-            pending.delete(sessionID);
+            continue;
           }
         }
         if (!roleSettings.fallbackEnabled())
           continue;
-        if (event.type === "session.step.started") {
-          if (model && event.location?.directory === ctx.location.directory)
-            active.set(sessionID, model);
-          continue;
-        }
-        const failed = active.get(sessionID);
-        active.delete(sessionID);
-        pending.delete(sessionID);
-        if (event.type === "session.execution.failed" && failed && error) {
+        if (event.type === "session.execution.failed" && step && error) {
           const type = fallbackError(error, false);
           if (!type)
             continue;
-          const failure = { model: failed, error: type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) };
+          const failure = { model: step.model, error: type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) };
           pending.set(sessionID, failure);
           locked(sessionID, async () => {
             if (pending.get(sessionID) === failure && await fallbackLocked(sessionID, failure, false) && pending.get(sessionID) === failure)
