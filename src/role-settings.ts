@@ -26,12 +26,20 @@ export type FallbackRevertPolicy = "cooldown-expiry" | "never"
 export interface FallbackDefaults {
   enabled: boolean
   revert: FallbackRevertPolicy
+  revertDelayMs?: number
+}
+
+export const defaultRevertDelayMs = 5 * 60_000
+
+export function isRevertDelay(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0
 }
 
 export interface RoleSettingsSnapshot {
   defaults: boolean
   fallbackEnabled: boolean
   fallbackRevert: FallbackRevertPolicy
+  fallbackRevertDelayMs: number
   roles: RoleSetting[]
 }
 
@@ -55,6 +63,7 @@ interface SavedSettings {
   models: Record<string, string[]>
   fallbackEnabled?: boolean
   fallbackRevert?: FallbackRevertPolicy
+  fallbackRevertDelayMs?: number
 }
 
 interface ParsedModel {
@@ -193,6 +202,9 @@ function parseSaved(
   if ((value.fallbackRevert === "cooldown-expiry" || value.fallbackRevert === "never") && value.fallbackRevert !== defaults.revert) {
     result.fallbackRevert = value.fallbackRevert
   }
+  if (isRevertDelay(value.fallbackRevertDelayMs) && value.fallbackRevertDelayMs !== (defaults.revertDelayMs ?? defaultRevertDelayMs)) {
+    result.fallbackRevertDelayMs = value.fallbackRevertDelayMs
+  }
   const order = parseOrder(value.order, [...configured.keys()])
   if (order && !sameList(order, [...configured.keys()])) result.order = order
   if (!isRecord(value.models)) return result
@@ -211,7 +223,7 @@ function parseSaved(
 
 function hasOverrides(saved: SavedSettings): boolean {
   return saved.order !== undefined || saved.fallbackEnabled !== undefined || saved.fallbackRevert !== undefined
-    || Object.keys(saved.models).length > 0
+    || saved.fallbackRevertDelayMs !== undefined || Object.keys(saved.models).length > 0
 }
 
 // Locations load separate instances of the same plugin and share its settings.
@@ -241,6 +253,10 @@ export class RoleSettings {
 
   fallbackRevert(): FallbackRevertPolicy {
     return this.saved.fallbackRevert ?? this.defaults.revert
+  }
+
+  fallbackRevertDelayMs(): number {
+    return this.saved.fallbackRevertDelayMs ?? this.defaults.revertDelayMs ?? defaultRevertDelayMs
   }
 
   order(): string[] {
@@ -289,6 +305,7 @@ export class RoleSettings {
       defaults: !hasOverrides(this.saved),
       fallbackEnabled: this.fallbackEnabled(),
       fallbackRevert: this.fallbackRevert(),
+      fallbackRevertDelayMs: this.fallbackRevertDelayMs(),
       roles: this.order().map((name) => ({
         name,
         models: this.editableModels(name),
@@ -361,6 +378,8 @@ export class RoleSettings {
       else saved.fallbackEnabled = next.enabled
       if (next.revert === this.defaults.revert) delete saved.fallbackRevert
       else saved.fallbackRevert = next.revert
+      if (next.revertDelayMs === (this.defaults.revertDelayMs ?? defaultRevertDelayMs)) delete saved.fallbackRevertDelayMs
+      else if (next.revertDelayMs !== undefined) saved.fallbackRevertDelayMs = next.revertDelayMs
       await this.persist(saved)
     })
   }

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises"
 import { setupCodexAccounts, type CodexRoutingContext } from "./codex-accounts.js"
 import { longerDelay } from "./quota-reset.js"
-import { RoleSettings, RoleSettingsError, catalogKey, parseModel } from "./role-settings.js"
+import { RoleSettings, RoleSettingsError, catalogKey, isRevertDelay, parseModel } from "./role-settings.js"
 import { createRoleSettingsRpc } from "./rpc.js"
 
 interface Model {
@@ -35,6 +35,7 @@ interface Selection {
   agent?: string
   model?: string
   primary?: Model
+  fallbackAt?: number
   cooldowns?: Record<string, number>
   oneShot?: OneShot
 }
@@ -101,6 +102,7 @@ type Context = CodexRoutingContext & {
     agentRoles?: Record<string, string>
     fallback?: boolean
     fallbackRevertPolicy?: "cooldown-expiry" | "never"
+    fallbackRevertDelayMs?: number
     codexAccountOrder?: readonly string[]
   }
   location: { directory: string }
@@ -239,9 +241,14 @@ export default {
   async setup(ctx: Context) {
     const configuredRoles = ctx.options.roles ?? {}
     if (!Object.keys(configuredRoles).length) throw new Error("opencode-roles: configure at least one role")
+    const revertDelayMs = ctx.options.fallbackRevertDelayMs
+    if (revertDelayMs !== undefined && !isRevertDelay(revertDelayMs)) {
+      throw new Error("opencode-roles: fallbackRevertDelayMs must be a non-negative integer")
+    }
     const roleSettings = await RoleSettings.load(configuredRoles, ctx.storage, {
       enabled: ctx.options.fallback !== false,
       revert: ctx.options.fallbackRevertPolicy === "never" ? "never" : "cooldown-expiry",
+      revertDelayMs,
     })
     const agentRoles = new Map(Object.entries(ctx.options.agentRoles ?? {}))
     for (const [agent, role] of agentRoles) {
@@ -485,11 +492,12 @@ export default {
         return snapshot(value.sessionID, savedNotice("reset", info), info)
       },
       setFallback: async (input, context) => {
-        const value = input as { enabled?: boolean; revert?: string; sessionID?: string }
-        if (typeof value.enabled !== "boolean" || (value.revert !== "cooldown-expiry" && value.revert !== "never")) {
+        const value = input as { enabled?: boolean; revert?: string; revertDelayMs?: number; sessionID?: string }
+        if (typeof value.enabled !== "boolean" || (value.revert !== "cooldown-expiry" && value.revert !== "never")
+          || (value.revertDelayMs !== undefined && !isRevertDelay(value.revertDelayMs))) {
           return context.error("invalid_fallback", "Fallback settings are invalid", { message: "Fallback settings are invalid" })
         }
-        await roleSettings.setFallback({ enabled: value.enabled, revert: value.revert })
+        await roleSettings.setFallback({ enabled: value.enabled, revert: value.revert, revertDelayMs: value.revertDelayMs })
         const info = await sessionInfo(value.sessionID)
         return snapshot(value.sessionID, {
           notice: "Saved fallback settings. The current session model was not changed.",
@@ -626,15 +634,20 @@ export default {
           cooldowns[key] = Math.max(cooldowns[key] ?? 0, attempt.failedAt + cooldownMs(attempt))
         }
         let primary = bound?.primary
+        let fallbackAt = bound?.fallbackAt
         let next: Model | undefined
-        if (revert && !cooldowns[`${revert.providerID}/${revert.id}`]) {
+        async function recovered() {
+          if (!revert || cooldowns[`${revert.providerID}/${revert.id}`]) return
           const { data } = await ctx.model.list()
           if (data.some((model) => model.enabled && model.status === "active"
             && model.providerID === revert.providerID && model.id === revert.id
             && (!revert.variant || revert.variant === "default" || model.variants.some(({ id }) => id === revert.variant)))) {
-            next = revert
-            primary = undefined
+            return revert
           }
+        }
+        if (now >= (fallbackAt ?? 0) + roleSettings.fallbackRevertDelayMs()) {
+          next = await recovered()
+          if (next) primary = undefined
         }
         if (!next && attempt) {
           const failed = attempt.model
@@ -643,19 +656,26 @@ export default {
           next = await select(ctx, chain, [
             bound ? "next" : "next-default", modelRef(failed), attempt.error, ...Object.keys(cooldowns),
           ])
-          if (!next) {
+          if (next) {
+            if (!primary) {
+              primary = failed
+              fallbackAt = attempt.failedAt
+            }
+          } else if ((next = await recovered())) {
+            // With no backup left, the delay must not keep the session on a failing model.
+            primary = undefined
+          } else {
             // Keep the final cooldown across a later return to the primary, without binding a new role.
             if (bound && cooldowns[`${failed.providerID}/${failed.id}`] > now && await unchanged()) {
               await ctx.storage.set(sessionID, { ...bound, cooldowns })
             }
             return true
           }
-          primary ??= failed
         }
         if (!next) return true
         if (await unchanged()) {
           await apply(sessionID, next, {
-            role, ...(roleAgent ? { agent: roleAgent } : {}), ...(primary ? { primary } : {}), cooldowns,
+            role, ...(roleAgent ? { agent: roleAgent } : {}), ...(primary ? { primary, fallbackAt } : {}), cooldowns,
           }, true)
           if (retry) retry.decision = { retry: true, delay: 0 }
         }
@@ -682,44 +702,51 @@ export default {
 
     void (async () => {
       for await (const event of ctx.event.subscribe({ types: eventTypes, signal: controller.signal })) {
-        const { sessionID, model, error } = event.data
-        const step = active.get(sessionID)
-        if (event.type === "session.step.started") {
-          if (model && event.location?.directory === ctx.location.directory && (!step || event.created >= step.created)) {
-            active.set(sessionID, { model, created: event.created })
-            pending.delete(sessionID)
-          }
-          continue
-        }
-        // Reject a late failure before it clears account routing, restores a one-shot or consumes a newer step.
-        if (event.type === "session.execution.failed" && step && (
-          event.created < step.created || (model && modelRef(model) !== modelRef(step.model))
-        )) continue
-        forgetAccount?.(sessionID)
-        active.delete(sessionID)
-        pending.delete(sessionID)
-        if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed"
-          || event.type === "session.execution.interrupted") {
-          const bound = await ctx.storage.get(sessionID)
-          if (bound?.oneShot) {
-            await locked(sessionID, () => restoreLocked(sessionID))
+        // One event that cannot be handled must not end fallback for all later events.
+        try {
+          const { sessionID, model, error } = event.data
+          const step = active.get(sessionID)
+          if (event.type === "session.step.started") {
+            if (model && event.location?.directory === ctx.location.directory && (!step || event.created >= step.created)) {
+              active.set(sessionID, { model, created: event.created })
+              pending.delete(sessionID)
+            }
             continue
           }
+          // Reject a late failure before it clears account routing, restores a one-shot or consumes a newer step.
+          if (event.type === "session.execution.failed" && step && (
+            event.created < step.created || (model && modelRef(model) !== modelRef(step.model))
+          )) continue
+          forgetAccount?.(sessionID)
+          active.delete(sessionID)
+          pending.delete(sessionID)
+          if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed"
+            || event.type === "session.execution.interrupted") {
+            const bound = await ctx.storage.get(sessionID)
+            if (bound?.oneShot) {
+              await locked(sessionID, () => restoreLocked(sessionID))
+              continue
+            }
+          }
+          if (!roleSettings.fallbackEnabled()) continue
+          if (event.type === "session.execution.failed" && step && error) {
+            const type = fallbackError(error, false)
+            if (!type) continue
+            const failure = { model: step.model, error: type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) }
+            pending.set(sessionID, failure)
+            // OpenCode runs the prompt hook only for user prompts. Synthetic inputs from plugins and goals
+            // start the next turn without it, so leave the failed model before that turn starts.
+            void locked(sessionID, async () => {
+              if (pending.get(sessionID) === failure && await fallbackLocked(sessionID, failure, false)
+                && pending.get(sessionID) === failure) pending.delete(sessionID)
+            }).catch((error) => {
+              console.warn("opencode-roles: fallback skipped", error instanceof Error ? error.message : error)
+            })
+          }
+          if (event.type === "session.deleted") await ctx.storage.remove(sessionID)
+        } catch (error) {
+          console.warn("opencode-roles: event skipped", event.type, error instanceof Error ? error.message : error)
         }
-        if (!roleSettings.fallbackEnabled()) continue
-        if (event.type === "session.execution.failed" && step && error) {
-          const type = fallbackError(error, false)
-          if (!type) continue
-          const failure = { model: step.model, error: type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) }
-          pending.set(sessionID, failure)
-          // OpenCode runs the prompt hook only for user prompts. Synthetic inputs from plugins and goals
-          // start the next turn without it, so leave the failed model before that turn starts.
-          void locked(sessionID, async () => {
-            if (pending.get(sessionID) === failure && await fallbackLocked(sessionID, failure, false)
-              && pending.get(sessionID) === failure) pending.delete(sessionID)
-          })
-        }
-        if (event.type === "session.deleted") await ctx.storage.remove(sessionID)
       }
     })().catch((error) => {
       if (!controller.signal.aborted) console.warn("opencode-roles: event subscription stopped", error)

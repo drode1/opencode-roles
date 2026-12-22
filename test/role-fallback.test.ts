@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test"
+import { expect, mock, setSystemTime, spyOn, test } from "bun:test"
 import plugin from "../dist/server.mjs"
 
 mock.module("@opencode/plugin/rpc", () => ({ Rpc: { define: (definition: unknown) => definition } }))
@@ -114,7 +114,7 @@ const implement = [
   { ...flash, variant: "high" }, { ...go, variant: "high" }, { ...haiku, variant: "medium" }, composer,
 ]
 
-async function retrySession(policy = "cooldown-expiry", fallback = true, role = "light") {
+async function retrySession(policy = "cooldown-expiry", fallback = true, role = "light", extra: Record<string, unknown> = {}) {
   const sessionID = "ses_child"
   const agent = role === "light" ? "activecollab-mr-agent" : "ai-review-fixer-agent"
   const models = role === "light" ? [haiku, composer, flash, go] : implement
@@ -125,10 +125,12 @@ async function retrySession(policy = "cooldown-expiry", fallback = true, role = 
   const values = new Map()
   const hooks = new Map()
   const switches: Model[] = []
+  const broken = new Set<string>()
+  let handlers: any
   const dispose = await plugin.setup({
     options: {
       roles: { default: ["other/default"], [role]: models.map(m => `${m.providerID}/${m.id}:${m.variant}`) },
-      agentRoles: { [agent]: role }, fallback, fallbackRevertPolicy: policy,
+      agentRoles: { [agent]: role }, fallback, fallbackRevertPolicy: policy, ...extra,
     },
     location: { directory: "/work" },
     agent: { get: async () => ({ data: { model: models[0] } }) },
@@ -139,9 +141,15 @@ async function retrySession(policy = "cooldown-expiry", fallback = true, role = 
       })) }
     } },
     event: { subscribe: () => events },
-    rpc: { register: async () => ({ events: { emit: async () => {} } }) },
+    rpc: { register: async (_: unknown, registered: unknown) => {
+      handlers = registered
+      return { events: { emit: async () => {} } }
+    } },
     storage: {
-      get: async (key: string) => values.get(key),
+      get: async (key: string) => {
+        if (broken.delete(key)) throw new Error("storage unavailable")
+        return values.get(key)
+      },
       set: async (key: string, value: unknown) => { values.set(key, value) },
       remove: async (key: string) => { values.delete(key) },
     },
@@ -159,6 +167,12 @@ async function retrySession(policy = "cooldown-expiry", fallback = true, role = 
   return {
     session, switches, dispose, disabled, state: () => values.get(sessionID),
     onList(fn: () => void) { onList = fn },
+    rpc(method: string, input: unknown) { return handlers[method](input, {}) },
+    async brokenEvent() {
+      broken.add("ses_other")
+      events.push({ type: "session.execution.succeeded", created: 1, data: { sessionID: "ses_other" } })
+      await new Promise(resolve => setImmediate(resolve))
+    },
     async step(created: number) {
       events.push({ type: "session.step.started", created, location: { directory: "/work" }, data: { sessionID, model: session.model } })
       await new Promise(resolve => setImmediate(resolve))
@@ -180,6 +194,11 @@ async function retrySession(policy = "cooldown-expiry", fallback = true, role = 
   }
 }
 
+function expirePrimary(state: { cooldowns: Record<string, number>; fallbackAt?: number }) {
+  state.cooldowns["anthropic/claude-haiku-5-5"] = Date.now() - 1
+  state.fallbackAt = 0
+}
+
 test("busy subagent with configured primary switches on retry without a prompt or failed event", async () => {
   const ctx = await retrySession()
   const now = Date.now()
@@ -194,7 +213,7 @@ test("busy subagent with configured primary switches on retry without a prompt o
   expect(await ctx.retry(limited)).toBe(285000)
   await ctx.prompt()
   expect(ctx.switches).toEqual([composer, flash, go])
-  ctx.state().cooldowns["anthropic/claude-haiku-5-5"] = Date.now() - 1
+  expirePrimary(ctx.state())
   await ctx.prompt()
   expect(ctx.switches).toEqual([composer, flash, go, haiku])
   ctx.dispose()
@@ -288,7 +307,7 @@ test("last exhausted model stays blocked after the primary becomes available aga
   for (let i = 0; i < 3; i++) expect(await ctx.retry(limited)).toBe(0)
   expect(await ctx.retry({ ...limited, retryAfterMs: 600000 })).toBe(285000)
   expect(ctx.switches).toEqual([composer, flash, go])
-  ctx.state().cooldowns["anthropic/claude-haiku-5-5"] = Date.now() - 1
+  expirePrimary(ctx.state())
   await ctx.prompt()
   expect(ctx.session.model).toEqual(haiku)
   expect(await ctx.retry(limited)).toBe(285000)
@@ -373,7 +392,7 @@ test("a manual switch during the last lookup prevents a cooldown write", async (
 test("a fresh failure blocks the replacement even when the primary can return", async () => {
   const ctx = await retrySession()
   expect(await ctx.retry(limited)).toBe(0)
-  ctx.state().cooldowns["anthropic/claude-haiku-5-5"] = Date.now() - 1
+  expirePrimary(ctx.state())
   ctx.session.time.idle = 3
   const now = Date.now()
   await ctx.step(now)
@@ -383,4 +402,172 @@ test("a fresh failure blocks the replacement even when the primary can return", 
   expect(await ctx.retry(limited)).toBe(0)
   expect(ctx.switches).toEqual([composer, haiku, flash])
   ctx.dispose()
+})
+
+test("a failed event does not stop one-shot restore, fallback or later events", async () => {
+  const ctx = await retrySession()
+  ctx.session.model = flash
+  await ctx.prompt("@light task")
+  await ctx.brokenEvent()
+  await ctx.step(10)
+  await ctx.failed(20, limited)
+  expect(ctx.session.model).toEqual(flash)
+  expect(ctx.state()).toBeUndefined()
+
+  ctx.session.model = haiku
+  await ctx.prompt()
+  await ctx.brokenEvent()
+  await ctx.step(30)
+  await ctx.failed(40, limited)
+  expect(ctx.session.model).toEqual(composer)
+  ctx.dispose()
+})
+
+test("a failed event does not stop the Codex account route reset", async () => {
+  const sessionID = "ses_codex"
+  const model = { providerID: "openai", id: "gpt" }
+  const events = channel<unknown>()
+  const hooks = new Map<string, (event: unknown) => Promise<void>>()
+  const dispose = await plugin.setup({
+    options: { roles: { default: ["openai/gpt"] }, codexAccountOrder: ["first", "second"] },
+    location: { directory: "/work" },
+    agent: { get: async () => ({ data: {} }) },
+    model: { list: async () => ({ data: [] }) },
+    integration: {
+      get: async () => ({ data: { connections: ["first", "second"].map(id => (
+        { id, label: id, type: "credential", method: "oauth" }
+      )) } }),
+      connection: { resolve: async ({ id }: { id: string }) => ({
+        type: "oauth", methodID: "chatgpt-browser", access: "test", expires: Date.now() + 60000, metadata: { accountId: id },
+      }) },
+    },
+    event: { subscribe: () => events },
+    rpc: { register: async () => ({ events: { emit: async () => {} } }) },
+    storage: {
+      get: async (key: string) => {
+        if (key === "ses_other") throw new Error("storage unavailable")
+      },
+      set: async () => {},
+      remove: async () => {},
+    },
+    session: {
+      get: async () => ({ time: {} }),
+      switchModel: async () => {},
+      hook: async (name: string, fn: (event: unknown) => Promise<void>) => { if (!hooks.has(name)) hooks.set(name, fn) },
+    },
+    command: { transform: async () => {} },
+  })
+  const request = new Request("https://chatgpt.com/backend-api/codex/responses")
+  await hooks.get("http.request")!({ sessionID, model, kind: "primary", request })
+  await hooks.get("http.response")!({ sessionID, model, kind: "primary", request, response: new Response("", { status: 429 }) })
+  events.push({ type: "session.execution.succeeded", created: 1, data: { sessionID: "ses_other" } })
+  events.push({ type: "session.execution.interrupted", created: 2, data: { sessionID } })
+  await new Promise(resolve => setImmediate(resolve))
+  const event = { sessionID, model, error: { type: "provider.rate-limit" }, decision: { retry: true, delay: 1000 } }
+  await hooks.get("retry")!(event)
+  expect(event.decision.delay).toBe(1000)
+  dispose()
+})
+
+const start = Date.parse("2026-01-01T00:00:00Z")
+
+async function returnsAt(ms: number, error: unknown = limited, extra: Record<string, unknown> = {}) {
+  setSystemTime(start)
+  const ctx = await retrySession("cooldown-expiry", true, "light", extra)
+  try {
+    expect(await ctx.retry(error)).toBe(0)
+    setSystemTime(start + ms - 1)
+    await ctx.prompt()
+    expect(ctx.session.model).toEqual(composer)
+    setSystemTime(start + ms)
+    await ctx.prompt()
+    expect(ctx.session.model).toEqual(haiku)
+  } finally {
+    ctx.dispose()
+    setSystemTime()
+  }
+}
+
+test("the primary model returns no earlier than five minutes by default", () => returnsAt(300000))
+
+test("a longer Retry-After delays the return beyond the minimum", () => returnsAt(600000, { ...limited, retryAfterMs: 600000 }))
+
+test("the minimum delay before the return is configurable", async () => {
+  await returnsAt(60000, limited, { fallbackRevertDelayMs: 60000 })
+  await returnsAt(30000, limited, { fallbackRevertDelayMs: 0 })
+  await expect(retrySession("cooldown-expiry", true, "light", { fallbackRevertDelayMs: -1 })).rejects.toThrow("fallbackRevertDelayMs")
+})
+
+test("a saved delay applies to the current fallback and survives clients that omit it", async () => {
+  setSystemTime(start)
+  const ctx = await retrySession()
+  try {
+    expect(await ctx.retry(limited)).toBe(0)
+    const saved = await ctx.rpc("setFallback", { enabled: true, revert: "cooldown-expiry", revertDelayMs: 60000 })
+    expect(saved.fallbackRevertDelayMs).toBe(60000)
+    const kept = await ctx.rpc("setFallback", { enabled: true, revert: "cooldown-expiry" })
+    expect(kept.fallbackRevertDelayMs).toBe(60000)
+    setSystemTime(start + 60000)
+    await ctx.prompt()
+    expect(ctx.session.model).toEqual(haiku)
+  } finally {
+    ctx.dispose()
+    setSystemTime()
+  }
+})
+
+test("the delay does not hold back the next backup or an explicit selection", async () => {
+  setSystemTime(start)
+  const ctx = await retrySession()
+  try {
+    expect(await ctx.retry(limited)).toBe(0)
+    setSystemTime(start + 60000)
+    ctx.session.time.idle = 3
+    await ctx.step(start + 60000)
+    await ctx.failed(start + 60000, limited)
+    expect(ctx.session.model).toEqual(flash)
+    await ctx.prompt("@light task")
+    expect(ctx.session.model).toEqual(haiku)
+  } finally {
+    ctx.dispose()
+    setSystemTime()
+  }
+})
+
+test("an exhausted chain returns to a recovered primary without waiting for the delay", async () => {
+  setSystemTime(start)
+  const ctx = await retrySession()
+  try {
+    for (let i = 0; i < 3; i++) expect(await ctx.retry(limited)).toBe(0)
+    expect(await ctx.retry(limited)).toBe(285000)
+    setSystemTime(start + 30000)
+    ctx.session.time.idle = 3
+    await ctx.step(start + 30000)
+    await ctx.failed(start + 30000, limited)
+    expect(ctx.session.model).toEqual(haiku)
+  } finally {
+    ctx.dispose()
+    setSystemTime()
+  }
+})
+
+test("a rejected background fallback is reported instead of left unhandled", async () => {
+  const ctx = await retrySession()
+  const warn = spyOn(console, "warn").mockImplementation(() => {})
+  try {
+    await ctx.prompt()
+    await ctx.step(10)
+    // fallbackLocked catches lookup errors itself; only a failure while reporting one can escape it.
+    ctx.onList(() => {
+      throw Object.defineProperty(new Error(), "message", { get() {
+        ctx.onList(() => {})
+        throw new Error("unreadable error")
+      } })
+    })
+    await ctx.failed(20, limited)
+    expect(warn).toHaveBeenCalledWith("opencode-roles: fallback skipped", "unreadable error")
+  } finally {
+    warn.mockRestore()
+    ctx.dispose()
+  }
 })

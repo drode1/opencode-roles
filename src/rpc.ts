@@ -43,8 +43,9 @@ const Snapshot = {
     conflict: { type: "boolean" },
     fallbackEnabled: { type: "boolean" },
     fallbackRevert: { type: "string", enum: ["cooldown-expiry", "never"] },
+    fallbackRevertDelayMs: { type: "integer", minimum: 0 },
   },
-  required: ["defaults", "roles", "catalog", "fallbackEnabled", "fallbackRevert"],
+  required: ["defaults", "roles", "catalog", "fallbackEnabled", "fallbackRevert", "fallbackRevertDelayMs"],
   additionalProperties: false,
 } as const
 
@@ -133,6 +134,7 @@ const roleSettingsRpcDefinition = {
           sessionID: { type: "string" },
           enabled: { type: "boolean" },
           revert: { type: "string", enum: ["cooldown-expiry", "never"] },
+          revertDelayMs: { type: "integer", minimum: 0 },
         },
         required: ["enabled", "revert"],
         additionalProperties: false,

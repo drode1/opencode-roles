@@ -263,6 +263,10 @@ function longerDelay(error, now = Date.now()) {
 
 // src/role-settings.ts
 var ROLE_SETTINGS_KEY = "role-settings";
+var defaultRevertDelayMs = 5 * 60000;
+function isRevertDelay(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
 var defaultFallback = { enabled: true, revert: "cooldown-expiry" };
 
 class RoleSettingsError extends Error {
@@ -358,6 +362,9 @@ function parseSaved(value, configured, defaults) {
   if ((value.fallbackRevert === "cooldown-expiry" || value.fallbackRevert === "never") && value.fallbackRevert !== defaults.revert) {
     result.fallbackRevert = value.fallbackRevert;
   }
+  if (isRevertDelay(value.fallbackRevertDelayMs) && value.fallbackRevertDelayMs !== (defaults.revertDelayMs ?? defaultRevertDelayMs)) {
+    result.fallbackRevertDelayMs = value.fallbackRevertDelayMs;
+  }
   const order = parseOrder(value.order, [...configured.keys()]);
   if (order && !sameList(order, [...configured.keys()]))
     result.order = order;
@@ -376,7 +383,7 @@ function parseSaved(value, configured, defaults) {
   return result;
 }
 function hasOverrides(saved) {
-  return saved.order !== undefined || saved.fallbackEnabled !== undefined || saved.fallbackRevert !== undefined || Object.keys(saved.models).length > 0;
+  return saved.order !== undefined || saved.fallbackEnabled !== undefined || saved.fallbackRevert !== undefined || saved.fallbackRevertDelayMs !== undefined || Object.keys(saved.models).length > 0;
 }
 var settingsQueue = Promise.resolve();
 
@@ -401,6 +408,9 @@ class RoleSettings {
   }
   fallbackRevert() {
     return this.saved.fallbackRevert ?? this.defaults.revert;
+  }
+  fallbackRevertDelayMs() {
+    return this.saved.fallbackRevertDelayMs ?? this.defaults.revertDelayMs ?? defaultRevertDelayMs;
   }
   order() {
     const result = [];
@@ -444,6 +454,7 @@ class RoleSettings {
       defaults: !hasOverrides(this.saved),
       fallbackEnabled: this.fallbackEnabled(),
       fallbackRevert: this.fallbackRevert(),
+      fallbackRevertDelayMs: this.fallbackRevertDelayMs(),
       roles: this.order().map((name) => ({
         name,
         models: this.editableModels(name),
@@ -511,6 +522,10 @@ class RoleSettings {
         delete saved.fallbackRevert;
       else
         saved.fallbackRevert = next.revert;
+      if (next.revertDelayMs === (this.defaults.revertDelayMs ?? defaultRevertDelayMs))
+        delete saved.fallbackRevertDelayMs;
+      else if (next.revertDelayMs !== undefined)
+        saved.fallbackRevertDelayMs = next.revertDelayMs;
       await this.persist(saved);
     });
   }
@@ -583,9 +598,10 @@ var Snapshot = {
     notice: { type: "string" },
     conflict: { type: "boolean" },
     fallbackEnabled: { type: "boolean" },
-    fallbackRevert: { type: "string", enum: ["cooldown-expiry", "never"] }
+    fallbackRevert: { type: "string", enum: ["cooldown-expiry", "never"] },
+    fallbackRevertDelayMs: { type: "integer", minimum: 0 }
   },
-  required: ["defaults", "roles", "catalog", "fallbackEnabled", "fallbackRevert"],
+  required: ["defaults", "roles", "catalog", "fallbackEnabled", "fallbackRevert", "fallbackRevertDelayMs"],
   additionalProperties: false
 };
 var SessionInput = {
@@ -670,7 +686,8 @@ var roleSettingsRpcDefinition = {
         properties: {
           sessionID: { type: "string" },
           enabled: { type: "boolean" },
-          revert: { type: "string", enum: ["cooldown-expiry", "never"] }
+          revert: { type: "string", enum: ["cooldown-expiry", "never"] },
+          revertDelayMs: { type: "integer", minimum: 0 }
         },
         required: ["enabled", "revert"],
         additionalProperties: false
@@ -820,9 +837,14 @@ var src_default = {
     const configuredRoles = ctx.options.roles ?? {};
     if (!Object.keys(configuredRoles).length)
       throw new Error("opencode-roles: configure at least one role");
+    const revertDelayMs = ctx.options.fallbackRevertDelayMs;
+    if (revertDelayMs !== undefined && !isRevertDelay(revertDelayMs)) {
+      throw new Error("opencode-roles: fallbackRevertDelayMs must be a non-negative integer");
+    }
     const roleSettings = await RoleSettings.load(configuredRoles, ctx.storage, {
       enabled: ctx.options.fallback !== false,
-      revert: ctx.options.fallbackRevertPolicy === "never" ? "never" : "cooldown-expiry"
+      revert: ctx.options.fallbackRevertPolicy === "never" ? "never" : "cooldown-expiry",
+      revertDelayMs
     });
     const agentRoles = new Map(Object.entries(ctx.options.agentRoles ?? {}));
     for (const [agent, role] of agentRoles) {
@@ -1050,10 +1072,10 @@ var src_default = {
       },
       setFallback: async (input, context) => {
         const value = input;
-        if (typeof value.enabled !== "boolean" || value.revert !== "cooldown-expiry" && value.revert !== "never") {
+        if (typeof value.enabled !== "boolean" || value.revert !== "cooldown-expiry" && value.revert !== "never" || value.revertDelayMs !== undefined && !isRevertDelay(value.revertDelayMs)) {
           return context.error("invalid_fallback", "Fallback settings are invalid", { message: "Fallback settings are invalid" });
         }
-        await roleSettings.setFallback({ enabled: value.enabled, revert: value.revert });
+        await roleSettings.setFallback({ enabled: value.enabled, revert: value.revert, revertDelayMs: value.revertDelayMs });
         const info = await sessionInfo(value.sessionID);
         return snapshot(value.sessionID, {
           notice: "Saved fallback settings. The current session model was not changed."
@@ -1195,13 +1217,20 @@ var src_default = {
           cooldowns[key] = Math.max(cooldowns[key] ?? 0, attempt.failedAt + cooldownMs(attempt));
         }
         let primary = bound?.primary;
+        let fallbackAt = bound?.fallbackAt;
         let next;
-        if (revert && !cooldowns[`${revert.providerID}/${revert.id}`]) {
+        async function recovered() {
+          if (!revert || cooldowns[`${revert.providerID}/${revert.id}`])
+            return;
           const { data } = await ctx.model.list();
           if (data.some((model) => model.enabled && model.status === "active" && model.providerID === revert.providerID && model.id === revert.id && (!revert.variant || revert.variant === "default" || model.variants.some(({ id }) => id === revert.variant)))) {
-            next = revert;
-            primary = undefined;
+            return revert;
           }
+        }
+        if (now >= (fallbackAt ?? 0) + roleSettings.fallbackRevertDelayMs()) {
+          next = await recovered();
+          if (next)
+            primary = undefined;
         }
         if (!next && attempt) {
           const failed = attempt.model;
@@ -1214,13 +1243,19 @@ var src_default = {
             attempt.error,
             ...Object.keys(cooldowns)
           ]);
-          if (!next) {
+          if (next) {
+            if (!primary) {
+              primary = failed;
+              fallbackAt = attempt.failedAt;
+            }
+          } else if (next = await recovered()) {
+            primary = undefined;
+          } else {
             if (bound && cooldowns[`${failed.providerID}/${failed.id}`] > now && await unchanged()) {
               await ctx.storage.set(sessionID, { ...bound, cooldowns });
             }
             return true;
           }
-          primary ??= failed;
         }
         if (!next)
           return true;
@@ -1228,7 +1263,7 @@ var src_default = {
           await apply(sessionID, next, {
             role,
             ...roleAgent ? { agent: roleAgent } : {},
-            ...primary ? { primary } : {},
+            ...primary ? { primary, fallbackAt } : {},
             cooldowns
           }, true);
           if (retry)
@@ -1259,42 +1294,48 @@ var src_default = {
     await ctx.session.hook("prompt", (event) => locked(event.sessionID, () => promptHook(event)));
     (async () => {
       for await (const event of ctx.event.subscribe({ types: eventTypes, signal: controller.signal })) {
-        const { sessionID, model, error } = event.data;
-        const step = active.get(sessionID);
-        if (event.type === "session.step.started") {
-          if (model && event.location?.directory === ctx.location.directory && (!step || event.created >= step.created)) {
-            active.set(sessionID, { model, created: event.created });
-            pending.delete(sessionID);
-          }
-          continue;
-        }
-        if (event.type === "session.execution.failed" && step && (event.created < step.created || model && modelRef(model) !== modelRef(step.model)))
-          continue;
-        forgetAccount?.(sessionID);
-        active.delete(sessionID);
-        pending.delete(sessionID);
-        if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed" || event.type === "session.execution.interrupted") {
-          const bound = await ctx.storage.get(sessionID);
-          if (bound?.oneShot) {
-            await locked(sessionID, () => restoreLocked(sessionID));
-            continue;
-          }
-        }
-        if (!roleSettings.fallbackEnabled())
-          continue;
-        if (event.type === "session.execution.failed" && step && error) {
-          const type = fallbackError(error, false);
-          if (!type)
-            continue;
-          const failure = { model: step.model, error: type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) };
-          pending.set(sessionID, failure);
-          locked(sessionID, async () => {
-            if (pending.get(sessionID) === failure && await fallbackLocked(sessionID, failure, false) && pending.get(sessionID) === failure)
+        try {
+          const { sessionID, model, error } = event.data;
+          const step = active.get(sessionID);
+          if (event.type === "session.step.started") {
+            if (model && event.location?.directory === ctx.location.directory && (!step || event.created >= step.created)) {
+              active.set(sessionID, { model, created: event.created });
               pending.delete(sessionID);
-          });
+            }
+            continue;
+          }
+          if (event.type === "session.execution.failed" && step && (event.created < step.created || model && modelRef(model) !== modelRef(step.model)))
+            continue;
+          forgetAccount?.(sessionID);
+          active.delete(sessionID);
+          pending.delete(sessionID);
+          if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed" || event.type === "session.execution.interrupted") {
+            const bound = await ctx.storage.get(sessionID);
+            if (bound?.oneShot) {
+              await locked(sessionID, () => restoreLocked(sessionID));
+              continue;
+            }
+          }
+          if (!roleSettings.fallbackEnabled())
+            continue;
+          if (event.type === "session.execution.failed" && step && error) {
+            const type = fallbackError(error, false);
+            if (!type)
+              continue;
+            const failure = { model: step.model, error: type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) };
+            pending.set(sessionID, failure);
+            locked(sessionID, async () => {
+              if (pending.get(sessionID) === failure && await fallbackLocked(sessionID, failure, false) && pending.get(sessionID) === failure)
+                pending.delete(sessionID);
+            }).catch((error) => {
+              console.warn("opencode-roles: fallback skipped", error instanceof Error ? error.message : error);
+            });
+          }
+          if (event.type === "session.deleted")
+            await ctx.storage.remove(sessionID);
+        } catch (error) {
+          console.warn("opencode-roles: event skipped", event.type, error instanceof Error ? error.message : error);
         }
-        if (event.type === "session.deleted")
-          await ctx.storage.remove(sessionID);
       }
     })().catch((error) => {
       if (!controller.signal.aborted)
