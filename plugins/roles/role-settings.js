@@ -5,7 +5,7 @@
 async function rpc(server,method,input,options={server:"local"}) {
   const request=()=>server.RequestAsync("POST","/api/rpc/roles.settings/"+method,{input},options)
   let response=await request()
-  if (method==="overview") for (const ms of [100,250,500,1000]) {
+  if (method==="overview") for (const ms of [100,250,500,1000,2000]) {
     if (response.ok || response.json?.type!=="rpc.unavailable") break
     await new Promise(resolve=>setTimeout(()=>resolve(undefined),ms))
     response=await request()
