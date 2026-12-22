@@ -114,11 +114,11 @@ const implement = [
   { ...flash, variant: "high" }, { ...go, variant: "high" }, { ...haiku, variant: "medium" }, composer,
 ]
 
-async function retrySession(policy = "cooldown-expiry", fallback = true, role = "light", extra: Record<string, unknown> = {}) {
+async function retrySession(policy = "cooldown-expiry", fallback = true, role = "light", extra: Record<string, unknown> = {}, root = false) {
   const sessionID = "ses_child"
-  const agent = role === "light" ? "activecollab-mr-agent" : "ai-review-fixer-agent"
+  const agent = root ? "build" : role === "light" ? "activecollab-mr-agent" : "ai-review-fixer-agent"
   const models = role === "light" ? [haiku, composer, flash, go] : implement
-  const session = { agent, parentID: "ses_parent", model: models[0], outcome: "", time: { busy: 2, idle: 1 } }
+  const session = { agent, parentID: root ? undefined : "ses_parent", model: models[0], outcome: "", time: { busy: 2, idle: 1 } }
   const events = channel<unknown>()
   const disabled: Model[] = []
   let onList: (() => void) | undefined
@@ -187,9 +187,9 @@ async function retrySession(policy = "cooldown-expiry", fallback = true, role = 
       await hooks.get("retry")(event)
       return event.decision.delay
     },
-    async prompt(text = "continue") {
+    async prompt(text = "continue", model?: Model) {
       session.time.idle = 3
-      await hooks.get("prompt")({ sessionID, prompt: { text } })
+      await hooks.get("prompt")({ sessionID, prompt: { text }, metadata: model ? { model: { providerID: model.providerID, modelID: model.id, variant: model.variant } } : {} })
     },
   }
 }
@@ -570,4 +570,50 @@ test("a rejected background fallback is reported instead of left unhandled", asy
     warn.mockRestore()
     ctx.dispose()
   }
+})
+
+test("explicit parent model matching the default stays selected through retry and later failure", async () => {
+  const ctx = await retrySession("cooldown-expiry", true, "light", {}, true)
+  await ctx.prompt("task", haiku)
+  expect(await ctx.retry(limited)).toBe(285000)
+  await ctx.step(1)
+  await ctx.failed(2, limited)
+  await ctx.prompt()
+  expect(ctx.switches).toEqual([])
+  expect(ctx.session.model).toEqual(haiku)
+  await ctx.prompt("@light task", haiku)
+  expect(await ctx.retry(limited)).toBe(0)
+  expect(ctx.session.model).toEqual(composer)
+  ctx.dispose()
+})
+
+test("automatic child roles still switch when the host supplies model metadata", async () => {
+  const ctx = await retrySession()
+  await ctx.prompt("task", haiku)
+  expect(await ctx.retry(limited)).toBe(0)
+  expect(ctx.session.model).toEqual(composer)
+  ctx.dispose()
+})
+
+test("explicit role binding re-enables fallback after a pinned desktop model", async () => {
+  const ctx = await retrySession("cooldown-expiry", true, "light", {}, true)
+  await ctx.prompt("task", haiku)
+  expect(ctx.state().role).toBe("off")
+  await ctx.rpc("select", { sessionID: "ses_child", role: "light" })
+  await ctx.prompt("continue", haiku)
+  expect(await ctx.retry(limited)).toBe(0)
+  expect(ctx.session.model).toEqual(composer)
+  ctx.dispose()
+})
+
+test("a new manual model clears a stale automatic fallback in a parent session", async () => {
+  const ctx = await retrySession("cooldown-expiry", true, "light", {}, true)
+  await ctx.prompt()
+  expect(await ctx.retry(limited)).toBe(0)
+  ctx.session.model = haiku
+  await ctx.prompt("continue", haiku)
+  expect(ctx.state().role).toBe("off")
+  expect(await ctx.retry(limited)).toBe(285000)
+  expect(ctx.session.model).toEqual(haiku)
+  ctx.dispose()
 })

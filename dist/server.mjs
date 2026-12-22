@@ -1149,6 +1149,20 @@ var src_default = {
       }
       if (directive && "text" in directive)
         event.prompt.text = directive.text;
+      const selected = event.metadata?.model;
+      if (selected?.providerID && selected.modelID) {
+        const session = await ctx.session.get({ sessionID });
+        const current = session.model;
+        if (!session.parentID && current && current.providerID === selected.providerID && current.id === selected.modelID && (!selected.variant || (current.variant ?? "default") === selected.variant)) {
+          const bound = await ctx.storage.get(sessionID);
+          if (!bound || bound.agent || bound.role !== "off" && bound.model !== modelRef(current)) {
+            pending.delete(sessionID);
+            await ctx.storage.set(sessionID, { role: "off" });
+            await roleRpc.events.emit("selectionChanged", { sessionID });
+            return;
+          }
+        }
+      }
       const failure = pending.get(sessionID);
       pending.delete(sessionID);
       await fallbackLocked(sessionID, failure, true);
