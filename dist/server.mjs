@@ -783,6 +783,10 @@ function fallbackError(error, retry) {
   if (!retry && ["provider.transport", "provider.internal", "provider.timeout", "provider.no-route"].includes(type))
     return type;
 }
+function accountRotators() {
+  const shared = globalThis[Symbol.for("eremezov.opencode.account-rotation")];
+  return shared instanceof Set ? shared : [];
+}
 function idle(session) {
   return session.time.busy === undefined || Number(session.time.busy) <= Number(session.time.idle);
 }
@@ -1295,6 +1299,10 @@ var src_default = {
       const error = fallbackError(event.error, true);
       if (!error)
         return;
+      for (const rotate of accountRotators()) {
+        if (await rotate(event).catch(() => false))
+          return;
+      }
       await locked(event.sessionID, async () => {
         const failedAt = Date.now();
         await fallbackLocked(event.sessionID, {

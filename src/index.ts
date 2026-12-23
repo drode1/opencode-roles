@@ -184,6 +184,12 @@ function fallbackError(error: ErrorInfo, retry: boolean): string | undefined {
   if (!retry && ["provider.transport", "provider.internal", "provider.timeout", "provider.no-route"].includes(type)) return type
 }
 
+// Published by opencode-subscription-fallback when it is installed.
+function accountRotators(): Iterable<(event: RetryEvent) => Promise<boolean>> {
+  const shared = (globalThis as { [key: symbol]: unknown })[Symbol.for("eremezov.opencode.account-rotation")]
+  return shared instanceof Set ? shared : []
+}
+
 function idle(session: Session): boolean {
   return session.time.busy === undefined || Number(session.time.busy) <= Number(session.time.idle)
 }
@@ -709,6 +715,10 @@ export default {
       if (forgetAccount && event.model.providerID === "openai" && event.decision.retry && event.decision.delay === 0) return
       const error = fallbackError(event.error, true)
       if (!error) return
+      // Account rotation goes before a model change, whichever plugin's retry hook runs first.
+      for (const rotate of accountRotators()) {
+        if (await rotate(event).catch(() => false)) return
+      }
       await locked(event.sessionID, async () => {
         const failedAt = Date.now()
         await fallbackLocked(event.sessionID, {

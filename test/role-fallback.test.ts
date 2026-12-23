@@ -617,3 +617,23 @@ test("a new manual model clears a stale automatic fallback in a parent session",
   expect(ctx.session.model).toEqual(haiku)
   ctx.dispose()
 })
+
+test("account rotation runs before the role changes the model", async () => {
+  const key = Symbol.for("eremezov.opencode.account-rotation")
+  const global = globalThis as { [key: symbol]: unknown }
+  let available = true
+  global[key] = new Set([async (event: any) => {
+    event.decision = available ? { retry: true, delay: 0 } : { retry: false }
+    return available
+  }])
+  try {
+    const ctx = await retrySession()
+    expect(await ctx.retry(limited)).toBe(0)
+    expect(ctx.switches).toEqual([])
+    available = false
+    await ctx.retry(limited)
+    expect(ctx.switches).toEqual([composer])
+  } finally {
+    delete global[key]
+  }
+})
