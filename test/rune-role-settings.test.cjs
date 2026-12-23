@@ -9,7 +9,7 @@ test("unavailable or invalid server replies never become empty snapshots",async(
 
 test("overview waits until the server lists the started plugin",async()=>{
  const paths=[];let listed=0
- const server={RequestAsync:async(method,path)=>{
+ const server={RequestAsync:(method,path)=>{
   paths.push(method+" "+path.split("?")[0])
   if(method==="GET") return {ok:true,json:{data:++listed<2 ? [] : [{id:"roles"}]}}
   return {ok:true,json:{output:{roles:[]}}}
