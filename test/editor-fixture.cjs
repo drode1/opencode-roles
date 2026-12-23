@@ -18,6 +18,7 @@ function fixture(locale) {
    return Promise.resolve({ok:true,stdout:JSON.stringify(saved || store)})
   }},
   Server:{RequestAsync:(method,path)=>{
+   if(path.startsWith("/api/plugin")) return Promise.resolve({ok:true,json:{data:[{id:"roles"}]}})
    if(method==="GET") return Promise.resolve({ok:true,json:{data:[{type:"chat",providerID:"p",modelID:"a",variants:[{id:"low"},{id:"high"}]}]}})
    const entries=(saved||store).entries
    const fallback=e=>e.source?fallback(entries.find(other=>other.name===e.source)):e.models

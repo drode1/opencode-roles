@@ -38,23 +38,23 @@ test("/roles opens the single settings page without local configuration",()=>{
 test("/role selects on the routed server and reads the server's current model list",async()=>{
  const h=launch("default")
  await h.commands.role()
- assert.deepEqual(h.calls.map(c=>c.path),["/api/rpc/roles.settings/overview","/api/rpc/roles.settings/select"])
- for(const c of h.calls){
+ assert.deepEqual(h.calls.map(c=>c.path),["/api/plugin?location%5Bdirectory%5D=%2Fproject","/api/rpc/roles.settings/overview","/api/rpc/roles.settings/select"])
+ for(const c of h.calls.slice(1)){
   assert.equal(c.opts.server,"local")
   assert.equal(c.opts.directory,"/project")
   assert.equal(c.body.input.sessionID,"ses_a")
  }
- assert.equal(h.calls[1].body.input.role,"default")
+ assert.equal(h.calls[2].body.input.role,"default")
 })
 test("off is an explicit server command",async()=>{
  const h=launch("")
  await h.commands.role()
- assert.equal(h.calls[1].path,"/api/session/ses_a/command")
- assert.equal(h.calls[1].body.text,"off")
+ assert.equal(h.calls[2].path,"/api/session/ses_a/command")
+ assert.equal(h.calls[2].body.text,"off")
 })
 test("cancellation, stale route and unknown role never write",async()=>{
  for(const h of [launch(null),launch("default",true),launch("forged")]){
   await h.commands.role()
-  assert.equal(h.calls.length,1)
+  assert.equal(h.calls.filter(c=>c.method==="POST").length,1)
  }
 })
