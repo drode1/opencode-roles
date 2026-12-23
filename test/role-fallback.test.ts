@@ -231,6 +231,18 @@ test("body quota and Retry-After override shorter delay; never keeps fallback", 
   ctx.dispose()
 })
 
+test.each([
+  ["Cursor API error (code=capacity_limit): Increase limits for faster responses You're out of usage. Switch to Auto or Composer 2.5, or ask your admin to increase your limit to continue.", 30 * 60_000],
+  ["Cursor API error (code=capacity_limit): the model is at capacity", 30_000],
+] as const)("Cursor's own limit wording switches to the next model: %s", async (message, delay) => {
+  const ctx = await retrySession()
+  const now = Date.now()
+  await ctx.retry({ type: "provider.unknown", message })
+  expect(ctx.switches).toEqual([composer])
+  expect(ctx.state().cooldowns["anthropic/claude-haiku-5-5"]).toBeGreaterThanOrEqual(now + delay)
+  ctx.dispose()
+})
+
 test("permanent errors, unrelated retries, manual selection and disabled fallback keep the decision", async () => {
   const ctx = await retrySession()
   for (const error of [

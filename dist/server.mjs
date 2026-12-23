@@ -775,9 +775,9 @@ function fallbackError(error, retry) {
     return;
   if (rateLimitErrorTypes.has(type))
     return type;
-  if (/insufficient[_ -]quota|quota[_ -](exceeded|exhausted)|usage[_ -]limit/i.test(text))
+  if (/insufficient[_ -]quota|quota[_ -](exceeded|exhausted)|usage[_ -]limit|out of usage/i.test(text))
     return "provider.quota";
-  if (status === 429 || /"status(?:_?code)?"\s*:\s*429\b|rate[-_ ]?limit|too many requests|resource[_ -]exhausted/i.test(text)) {
+  if (status === 429 || /"status(?:_?code)?"\s*:\s*429\b|rate[-_ ]?limit|too many requests|resource[_ -]exhausted|capacity_limit/i.test(text)) {
     return "provider.rate-limit";
   }
   if (!retry && ["provider.transport", "provider.internal", "provider.timeout", "provider.no-route"].includes(type))

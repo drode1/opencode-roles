@@ -176,8 +176,9 @@ function fallbackError(error: ErrorInfo, retry: boolean): string | undefined {
   const permanent = /provider\.(auth|budget-limit|content-filter|unsupported-operation)|permission\.rejected|denied|not[-_ ]found|invalid[-_ ](request|api[-_ ]key)|authentication|unauthorized|forbidden|"status(?:_?code)?"\s*:\s*(400|401|403|404|422)\b/i
   if (permanent.test(text)) return
   if (rateLimitErrorTypes.has(type)) return type
-  if (/insufficient[_ -]quota|quota[_ -](exceeded|exhausted)|usage[_ -]limit/i.test(text)) return "provider.quota"
-  if (status === 429 || /"status(?:_?code)?"\s*:\s*429\b|rate[-_ ]?limit|too many requests|resource[_ -]exhausted/i.test(text)) {
+  // The Cursor plugin reports `resource_exhausted` as `capacity_limit` to stop host retries.
+  if (/insufficient[_ -]quota|quota[_ -](exceeded|exhausted)|usage[_ -]limit|out of usage/i.test(text)) return "provider.quota"
+  if (status === 429 || /"status(?:_?code)?"\s*:\s*429\b|rate[-_ ]?limit|too many requests|resource[_ -]exhausted|capacity_limit/i.test(text)) {
     return "provider.rate-limit"
   }
   // Retry-After also occurs on 503. Only accelerate throttling, leaving other retries to OpenCode.
