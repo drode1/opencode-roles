@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Описание плагина в Rune теперь на английском: `Model roles, fallback chains and agent bindings`.
+- Описание плагина в Rune и панели настроек теперь `Roles, model chains and agent bindings`.
 
 - Роль переключается на следующую модель и при лимите Cursor: `capacity_limit` и «You're out of usage» раньше не распознавались, и ход оставался упавшим.
 

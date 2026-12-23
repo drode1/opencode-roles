@@ -1,5 +1,5 @@
 {
-  "panelDescription": "Agent roles and model order",
+  "panelDescription": "Roles, model chains and agent bindings",
   "loading": "Loading roles…",
   "configure": "Configure roles",
   "select": "Select session role",
