@@ -3,4 +3,4 @@ name = "Roles"
 version = "0.5.17"
 contract = "1.19"
 capabilities = ["process", "server-write"]
-description = "Настройки ролей, цепочек моделей и привязок агентов"
+description = "Model roles, fallback chains and agent bindings"

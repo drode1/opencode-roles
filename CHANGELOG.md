@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Описание плагина в Rune теперь на английском: `Model roles, fallback chains and agent bindings`.
+
 - Роль переключается на следующую модель и при лимите Cursor: `capacity_limit` и «You're out of usage» раньше не распознавались, и ход оставался упавшим.
 
 - При 429 модель роли меняется только после того, как `opencode-subscription-fallback` не нашёл другой аккаунт, в любом порядке загрузки плагинов.
