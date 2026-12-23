@@ -110,7 +110,7 @@ function createRoleEditor(ctx,ui,redraw) {
     }
     /** @param {Entry} entry */
     function card(entry) {
-      const name=entry.name, index=entries.indexOf(entry)
+      const name=entry.name
       const bindings=current?.agentRoles || {}
       const agents=Object.keys(bindings).filter(agent=>bindings[agent]===name)
       const agentEditor=/** @type {Editor} */(agentFields.get(entry))
@@ -163,9 +163,6 @@ function createRoleEditor(ctx,ui,redraw) {
               if (busy) return
               renameField.SetText(name);renaming=entry;redraw()
             })},[ui.text(name,{role:"heading",weight:"semibold",size:15,grow:1,wrap:true})]),
-          ...[-1,1].map(delta=>button(delta<0?"↑":"↓",()=>{
-            entries.splice(index+delta,0,...entries.splice(index,1))
-          },{disabled:index+delta<0 || index+delta>=entries.length,variant:"ghost"})),
           button("×",()=>{
             if (agents.length || entries.some(e=>e.source===name)) return fail("editor.inUse")
             entries.splice(entries.indexOf(entry),1); searches.delete(name)

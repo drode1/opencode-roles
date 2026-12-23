@@ -46,14 +46,14 @@ test("assigned roles are protected until reassignment; duplicate agents blocked"
  assert.equal(read().entries.length,2)
  assert.equal(read().agentRoles.build,"other")
 })
-test("drag before, after and inside; moving roles keeps their agents",async()=>{
+test("drag before, after and inside keeps role agents",async()=>{
  for(const [from,to,placement,first] of [[0,1,"inside","p/b"],[1,0,"before","p/b"],[0,1,"after","p/b"],[0,1,"before","p/a:low"]]){
   const h=fixture("en");await h.open()
   const drops=h.nodes().filter(n=>n.onDrop)
   drops[to].onDrop({group:drops[to].group,data:String(from),placement})
-  h.press("↓");await h.save()
-  assert.equal(h.read().entries[1].name,"root")
-  assert.equal(h.read().entries[1].models[0],first)
+  await h.save()
+  assert.equal(h.read().entries[0].name,"root")
+  assert.equal(h.read().entries[0].models[0],first)
   assert.equal(h.read().agentRoles.build,"root")
  }
 })
