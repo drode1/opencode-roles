@@ -1,6 +1,6 @@
 id = "roles"
 name = "Roles"
-version = "0.5.20"
+version = "0.5.21"
 contract = "1.19"
 capabilities = ["process", "server-write"]
 description = "Roles, model chains and agent bindings"
