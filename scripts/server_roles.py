@@ -57,13 +57,14 @@ def resolve(entries):
     return chains, links
 
 
-def atomic(path, data):
+def atomic(path, data, mode=0o600):
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".roles-server-")
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
+        os.chmod(tmp, mode)
         os.replace(tmp, path)
     finally:
         Path(tmp).unlink(missing_ok=True)
@@ -72,7 +73,7 @@ def atomic(path, data):
 def edit(path, update=None):
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-            or info.st_mode & 0o077 or info.st_nlink != 1):
+            or info.st_mode & 0o022 or info.st_nlink != 1):
         raise ValueError("unsafe")
     with path.open("rb") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
@@ -114,7 +115,7 @@ def edit(path, update=None):
                 raise ValueError("conflict")
             if raw != data:
                 atomic(path.with_name(".roles-server-backup"), raw)
-                atomic(path, data)
+                atomic(path, data, info.st_mode & 0o777)
             revision = hashlib.sha256(data).hexdigest()
         return dict(revision=revision, entries=entries, agentRoles=agents)
 

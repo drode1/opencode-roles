@@ -68,6 +68,19 @@ class RoleChains(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "conflict"):
             edit(self.path, self.draft)
 
+    def test_owner_readable_config_keeps_mode_and_rejects_shared_write(self):
+        self.path.chmod(0o644)
+        draft = edit(self.path)
+        self.assertEqual(draft["entries"], self.draft["entries"])
+        draft["entries"][0]["models"] = ["p/a:high"]
+        edit(self.path, draft)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(json.loads(self.path.read_text())["plugins"][0]["options"]["roles"]["root"], ["p/a:high"])
+        for mode in (0o664, 0o666, 0o620):
+            self.path.chmod(mode)
+            with self.assertRaisesRegex(ValueError, "unsafe"):
+                edit(self.path)
+
     def test_rename_agent_mapping_and_unlink(self):
         self.draft["entries"][0]["name"] = "new"
         self.draft["agentRoles"] = {"build": "new", "reviewer": "other"}
