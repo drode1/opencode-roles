@@ -87,6 +87,6 @@ MIT, see [LICENSE](LICENSE).
 
 ## Screenshots
 
-![Roles editor showing model chains and agent bindings for developer and reviewer with sample data](docs/screenshots/roles.png)
+![Roles editor with developer, reviewer, and fixer model chains on sample data](docs/screenshots/roles.png)
 
-![Terminal after /role fixer with the fixer role and demo/code#high model](docs/screenshots/role-fixer.png)
+![Desktop session notice after /role fixer switches to demo/code with the high variant](docs/screenshots/role-fixer.png)

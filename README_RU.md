@@ -87,6 +87,6 @@ MIT, см. [LICENSE](LICENSE).
 
 ## Скриншоты
 
-![Редактор Roles: цепочки моделей и привязки агентов для ролей developer и reviewer на тестовых данных](docs/screenshots/roles.png)
+![Редактор Roles: цепочки моделей developer, reviewer и fixer на тестовых данных](docs/screenshots/roles.png)
 
-![Вывод терминала после /role fixer: роль fixer, модель demo/code#high](docs/screenshots/role-fixer.png)
+![Уведомление в сессии Desktop после /role fixer: переключение на demo/code, вариант high](docs/screenshots/role-fixer.png)
