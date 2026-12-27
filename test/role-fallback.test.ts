@@ -273,15 +273,16 @@ test("retry preserves the one-shot restore marker", async () => {
   ctx.dispose()
 })
 
-test("manual model change after binding wins over a late retry", async () => {
+test("manual model change wins over a late retry and keeps fallback for the new model", async () => {
   const ctx = await retrySession()
   await ctx.prompt()
   expect(ctx.state().model).toBe("anthropic/claude-haiku-5-5#low")
   ctx.session.model = composer
   expect(await ctx.retry(limited, haiku)).toBe(285000)
-  expect(await ctx.retry(limited)).toBe(285000)
-  expect(ctx.switches).toEqual([haiku])
-  expect(ctx.session.model).toEqual(composer)
+  expect(ctx.state().model).toBe("cursor/composer-2.5#Standard")
+  expect(await ctx.retry(limited, composer)).toBe(0)
+  expect(ctx.switches).toEqual([haiku, flash])
+  expect(ctx.session.model).toEqual(flash)
   ctx.dispose()
 })
 
@@ -584,18 +585,28 @@ test("a rejected background fallback is reported instead of left unhandled", asy
   }
 })
 
-test("explicit parent model matching the default stays selected through retry and later failure", async () => {
+test("an explicit parent model keeps the role fallback", async () => {
   const ctx = await retrySession("cooldown-expiry", true, "light", {}, true)
   await ctx.prompt("task", haiku)
-  expect(await ctx.retry(limited)).toBe(285000)
-  await ctx.step(1)
-  await ctx.failed(2, limited)
-  await ctx.prompt()
-  expect(ctx.switches).toEqual([])
+  expect(ctx.state().role).toBe("light")
   expect(ctx.session.model).toEqual(haiku)
-  await ctx.prompt("@light task", haiku)
+  expect(ctx.switches).toEqual([])
   expect(await ctx.retry(limited)).toBe(0)
   expect(ctx.session.model).toEqual(composer)
+  expect(ctx.switches).toEqual([composer])
+  ctx.dispose()
+})
+
+test("a manual model outside the role chain falls back to the first available model", async () => {
+  const manual = { providerID: "openai", id: "gpt-6.3-astra-fast", variant: "high" }
+  const ctx = await retrySession("cooldown-expiry", true, "light", {}, true)
+  ctx.session.model = manual
+  await ctx.prompt("task", manual)
+  expect(ctx.state().role).toBe("light")
+  expect(ctx.state().model).toBe("openai/gpt-6.3-astra-fast#high")
+  expect(await ctx.retry(limited, manual)).toBe(0)
+  expect(ctx.session.model).toEqual(haiku)
+  expect(ctx.state().primary).toEqual(manual)
   ctx.dispose()
 })
 
@@ -607,10 +618,10 @@ test("automatic child roles still switch when the host supplies model metadata",
   ctx.dispose()
 })
 
-test("explicit role binding re-enables fallback after a pinned desktop model", async () => {
+test("explicit role binding keeps fallback after a desktop model choice", async () => {
   const ctx = await retrySession("cooldown-expiry", true, "light", {}, true)
   await ctx.prompt("task", haiku)
-  expect(ctx.state().role).toBe("off")
+  expect(ctx.state().role).toBe("light")
   await ctx.rpc("select", { sessionID: "ses_child", role: "light" })
   await ctx.prompt("continue", haiku)
   expect(await ctx.retry(limited)).toBe(0)
@@ -618,15 +629,17 @@ test("explicit role binding re-enables fallback after a pinned desktop model", a
   ctx.dispose()
 })
 
-test("a new manual model clears a stale automatic fallback in a parent session", async () => {
+test("a new manual model keeps the role fallback in a parent session", async () => {
   const ctx = await retrySession("cooldown-expiry", true, "light", {}, true)
   await ctx.prompt()
   expect(await ctx.retry(limited)).toBe(0)
   ctx.session.model = haiku
   await ctx.prompt("continue", haiku)
-  expect(ctx.state().role).toBe("off")
-  expect(await ctx.retry(limited)).toBe(285000)
-  expect(ctx.session.model).toEqual(haiku)
+  expect(ctx.state().role).toBe("light")
+  expect(ctx.state().model).toBe("anthropic/claude-haiku-5-5#low")
+  expect(ctx.state().primary).toBeUndefined()
+  expect(await ctx.retry(limited)).toBe(0)
+  expect(ctx.session.model).toEqual(composer)
   ctx.dispose()
 })
 

@@ -1159,12 +1159,28 @@ var src_default = {
         const current = session.model;
         if (!session.parentID && current && current.providerID === selected.providerID && current.id === selected.modelID && (!selected.variant || (current.variant ?? "default") === selected.variant)) {
           const bound = await ctx.storage.get(sessionID);
-          if (!bound || bound.agent || bound.role !== "off" && bound.model !== modelRef(current)) {
-            pending.delete(sessionID);
-            await ctx.storage.set(sessionID, { role: "off" });
-            await roleRpc.events.emit("selectionChanged", { sessionID });
+          pending.delete(sessionID);
+          if (bound?.role === "off")
             return;
+          const automaticRole = session.agent ? agentRoles.get(session.agent) : undefined;
+          const stale = bound?.agent !== undefined && (bound.agent !== session.agent || bound.role !== automaticRole);
+          const previous = stale ? undefined : bound;
+          const role = previous?.role ?? automaticRole ?? (roleSettings.has("default") ? "default" : undefined);
+          if (role) {
+            const roleAgent = previous?.agent ?? (automaticRole === role ? session.agent : undefined);
+            const model = modelRef(current);
+            const changed = !previous || previous.role !== role || previous.model !== model || previous.agent !== roleAgent || previous.primary !== undefined || previous.fallbackAt !== undefined || previous.oneShot !== undefined;
+            if (changed) {
+              await ctx.storage.set(sessionID, {
+                role,
+                ...roleAgent !== undefined ? { agent: roleAgent } : {},
+                ...previous?.cooldowns ? { cooldowns: previous.cooldowns } : {},
+                model
+              });
+              await roleRpc.events.emit("selectionChanged", { sessionID });
+            }
           }
+          return;
         }
       }
       const failure = pending.get(sessionID);
@@ -1175,7 +1191,7 @@ var src_default = {
       try {
         if (retry)
           await roleSettings.refresh();
-        const bound = await ctx.storage.get(sessionID);
+        let bound = await ctx.storage.get(sessionID);
         if (bound?.role === "off")
           return true;
         const fallback = roleSettings.fallbackEnabled();
@@ -1186,14 +1202,25 @@ var src_default = {
         if (!retry && !idle(session))
           return false;
         const currentModel = session.model && modelRef(session.model);
-        async function unchanged() {
-          const [latest, latestBound] = await Promise.all([ctx.session.get({ sessionID }), ctx.storage.get(sessionID)]);
-          return (retry !== undefined || idle(latest)) && latest.time.idle?.valueOf() === session.time.idle?.valueOf() && latest.agent === session.agent && (latest.model && modelRef(latest.model)) === currentModel && JSON.stringify(latestBound) === JSON.stringify(bound);
-        }
         if (retry?.agent && session.agent && retry.agent !== session.agent)
           return true;
         const agent = session.agent ?? retry?.agent;
         const automaticRole = agent && agentRoles.get(agent);
+        if (bound && currentModel && bound.model !== currentModel) {
+          const synced = {
+            role: bound.role,
+            ...bound.agent !== undefined ? { agent: bound.agent } : {},
+            ...bound.cooldowns ? { cooldowns: bound.cooldowns } : {},
+            model: currentModel
+          };
+          await ctx.storage.set(sessionID, synced);
+          bound = synced;
+          await roleRpc.events.emit("selectionChanged", { sessionID });
+        }
+        async function unchanged() {
+          const [latest, latestBound] = await Promise.all([ctx.session.get({ sessionID }), ctx.storage.get(sessionID)]);
+          return (retry !== undefined || idle(latest)) && latest.time.idle?.valueOf() === session.time.idle?.valueOf() && latest.agent === session.agent && (latest.model && modelRef(latest.model)) === currentModel && JSON.stringify(latestBound) === JSON.stringify(bound);
+        }
         const agentChanged = bound?.agent !== undefined && (bound.agent !== agent || bound.role !== automaticRole);
         if (retry && agentChanged)
           return true;
@@ -1202,8 +1229,14 @@ var src_default = {
         if (agent && automaticRole && (!bound || agentChanged)) {
           if (currentModel !== undefined && currentModel !== bound?.model) {
             const configured = (await ctx.agent.get({ agentID: agent })).data.model;
-            if (!configured || modelRef(configured) !== currentModel)
-              return true;
+            if (!configured || modelRef(configured) !== currentModel) {
+              const synced = { role: automaticRole, agent, model: currentModel };
+              await ctx.storage.set(sessionID, synced);
+              bound = synced;
+              await roleRpc.events.emit("selectionChanged", { sessionID });
+              if (!retry)
+                return true;
+            }
           }
           if (!retry) {
             const next = await select(ctx, roleSettings.configuredChain(automaticRole), ["first"]);
@@ -1255,8 +1288,9 @@ var src_default = {
           const chain = roleSettings.configuredChain(role);
           if (!chain)
             return true;
+          const inChain = chain.some((entry) => parseModel(entry)?.key === catalogKey(failed.providerID, failed.id));
           next = await select(ctx, chain, [
-            bound ? "next" : "next-default",
+            bound ? inChain ? "next" : "first" : "next-default",
             modelRef(failed),
             attempt.error,
             ...Object.keys(cooldowns)

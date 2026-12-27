@@ -575,8 +575,9 @@ export default {
       }
       if (directive && "text" in directive) event.prompt.text = directive.text
 
-      // A desktop model choice may be identical to the agent default. Preserve
-      // the choice across retries and subsequent prompts without model metadata.
+      // A desktop model choice may be identical to the agent default. Keep the
+      // chosen model while it works, but keep or bind its role so a limit can
+      // move the session to the next model instead of disabling fallback.
       const selected = event.metadata?.model as { providerID?: string; modelID?: string; variant?: string } | undefined
       if (selected?.providerID && selected.modelID) {
         const session = await ctx.session.get({ sessionID })
@@ -584,12 +585,28 @@ export default {
         if (!session.parentID && current && current.providerID === selected.providerID
           && current.id === selected.modelID && (!selected.variant || (current.variant ?? "default") === selected.variant)) {
           const bound = await ctx.storage.get(sessionID) as Selection | undefined
-          if (!bound || bound.agent || (bound.role !== "off" && bound.model !== modelRef(current))) {
-            pending.delete(sessionID)
-            await ctx.storage.set(sessionID, { role: "off" })
-            await roleRpc.events.emit("selectionChanged", { sessionID })
-            return
+          pending.delete(sessionID)
+          if (bound?.role === "off") return
+          const automaticRole = session.agent ? agentRoles.get(session.agent) : undefined
+          const stale = bound?.agent !== undefined && (bound.agent !== session.agent || bound.role !== automaticRole)
+          const previous = stale ? undefined : bound
+          const role = previous?.role ?? automaticRole ?? (roleSettings.has("default") ? "default" : undefined)
+          if (role) {
+            const roleAgent = previous?.agent ?? (automaticRole === role ? session.agent : undefined)
+            const model = modelRef(current)
+            const changed = !previous || previous.role !== role || previous.model !== model
+              || previous.agent !== roleAgent || previous.primary !== undefined || previous.fallbackAt !== undefined || previous.oneShot !== undefined
+            if (changed) {
+              await ctx.storage.set(sessionID, {
+                role,
+                ...(roleAgent !== undefined ? { agent: roleAgent } : {}),
+                ...(previous?.cooldowns ? { cooldowns: previous.cooldowns } : {}),
+                model,
+              })
+              await roleRpc.events.emit("selectionChanged", { sessionID })
+            }
           }
+          return
         }
       }
       const failure = pending.get(sessionID)
@@ -601,7 +618,7 @@ export default {
     async function fallbackLocked(sessionID: string, failure: Failed | undefined, prompt: boolean, retry?: RetryEvent): Promise<boolean> {
       try {
         if (retry) await roleSettings.refresh()
-        const bound = await ctx.storage.get(sessionID) as Selection | undefined
+        let bound = await ctx.storage.get(sessionID) as Selection | undefined
         if (bound?.role === "off") return true
         const fallback = roleSettings.fallbackEnabled()
         const revert = !retry && fallback && roleSettings.fallbackRevert() !== "never" ? bound?.primary : undefined
@@ -610,6 +627,21 @@ export default {
         const session = await ctx.session.get({ sessionID })
         if (!retry && !idle(session)) return false
         const currentModel = session.model && modelRef(session.model)
+        if (retry?.agent && session.agent && retry.agent !== session.agent) return true
+        const agent = session.agent ?? retry?.agent
+        const automaticRole = agent && agentRoles.get(agent)
+        // A manually switched model still keeps its role chain for a later limit.
+        if (bound && currentModel && bound.model !== currentModel) {
+          const synced: Selection = {
+            role: bound.role,
+            ...(bound.agent !== undefined ? { agent: bound.agent } : {}),
+            ...(bound.cooldowns ? { cooldowns: bound.cooldowns } : {}),
+            model: currentModel,
+          }
+          await ctx.storage.set(sessionID, synced)
+          bound = synced
+          await roleRpc.events.emit("selectionChanged", { sessionID })
+        }
         async function unchanged() {
           const [latest, latestBound] = await Promise.all([ctx.session.get({ sessionID }), ctx.storage.get(sessionID)])
           return (retry !== undefined || idle(latest)) && latest.time.idle?.valueOf() === session.time.idle?.valueOf()
@@ -618,18 +650,22 @@ export default {
             && JSON.stringify(latestBound) === JSON.stringify(bound)
         }
 
-        if (retry?.agent && session.agent && retry.agent !== session.agent) return true
-        const agent = session.agent ?? retry?.agent
-        const automaticRole = agent && agentRoles.get(agent)
         const agentChanged = bound?.agent !== undefined && (bound.agent !== agent || bound.role !== automaticRole)
         // A subagent can reach retry before its first user prompt.
         if (retry && agentChanged) return true
         if (!retry && !prompt && (agentChanged || (agent && automaticRole && !bound))) return false
         if (agent && automaticRole && (!bound || agentChanged)) {
           if (currentModel !== undefined && currentModel !== bound?.model) {
-            // An explicitly chosen model wins over the model configured in the agent's frontmatter.
+            // An explicitly chosen model wins over the model configured in the agent's frontmatter,
+            // but keeps the role fallback instead of disabling it.
             const configured = (await ctx.agent.get({ agentID: agent })).data.model
-            if (!configured || modelRef(configured) !== currentModel) return true
+            if (!configured || modelRef(configured) !== currentModel) {
+              const synced: Selection = { role: automaticRole, agent, model: currentModel }
+              await ctx.storage.set(sessionID, synced)
+              bound = synced
+              await roleRpc.events.emit("selectionChanged", { sessionID })
+              if (!retry) return true
+            }
           }
           if (!retry) {
             const next = await select(ctx, roleSettings.configuredChain(automaticRole)!, ["first"])
@@ -678,8 +714,9 @@ export default {
           const failed = attempt.model
           const chain = roleSettings.configuredChain(role)
           if (!chain) return true
+          const inChain = chain.some((entry) => parseModel(entry)?.key === catalogKey(failed.providerID, failed.id))
           next = await select(ctx, chain, [
-            bound ? "next" : "next-default", modelRef(failed), attempt.error, ...Object.keys(cooldowns),
+            bound ? (inChain ? "next" : "first") : "next-default", modelRef(failed), attempt.error, ...Object.keys(cooldowns),
           ])
           if (next) {
             if (!primary) {
