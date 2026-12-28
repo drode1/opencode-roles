@@ -23,6 +23,7 @@ interface Session {
   model?: Model
   outcome?: string
   location?: { directory: string }
+  metadata?: { fleet?: unknown }
   time: { busy?: number | Date; idle?: number | Date }
 }
 
@@ -40,6 +41,10 @@ interface Selection {
   fallbackAt?: number
   /** Since when the session works on a later model of its chain than the first one. */
   spareSince?: number
+  /** The configured chain the model was taken from. A session with one follows later edits of its role. */
+  chain?: string
+  /** The user chose a model other than the role's first one, and it stays when the role is edited. */
+  manual?: true
   cooldowns?: Record<string, number>
   oneShot?: OneShot
 }
@@ -126,6 +131,7 @@ type Context = CodexRoutingContext & {
     get(key: string): Promise<unknown>
     set(key: string, value: unknown): Promise<void>
     remove(key: string): Promise<void>
+    scan(options: { prefix: string; after?: string }): Promise<{ entries: readonly { key: string; value: unknown }[]; next?: string }>
   }
   session: {
     get(input: { sessionID: string }): Promise<Session>
@@ -229,9 +235,15 @@ const modelKey = (model: Model) => catalogKey(model.providerID, model.id)
 const chainIndex = (chain: readonly string[], model: Model) =>
   chain.findIndex((entry) => parseModel(entry)?.key === modelKey(model))
 
+const startsWith = (chain: readonly string[], model: string | undefined) =>
+  model !== undefined && sessionModelReference(model)?.toLowerCase() === parseModel(chain[0] ?? "")?.reference.toLowerCase()
+
 /** Provider plugins of a new location fill the model catalog after this plugin has started. */
 const catalogSettlesMs = 10_000
 const catalogWaitMs = 3_000
+/** Fleet sessions idle for longer take an edited role at the end of their next turn. */
+const recentMs = 7 * 24 * 60 * 60_000
+const chainText = (chain: readonly string[]) => chain.join("\n")
 
 async function loadSelector() {
   const bytes = await readFile(new URL("./roles.wasm", import.meta.url))
@@ -344,6 +356,83 @@ export default {
       return model
     }
 
+    // Right after the start the catalog may still lack the role's first model: a session would begin on a spare.
+    async function selectLoaded(chain: readonly string[], [mode, ...blocked]: string[]): Promise<Model | undefined> {
+      const deadline = Math.min(Date.now() + catalogWaitMs, startedAt + catalogSettlesMs)
+      const wanted = chain.findIndex((entry) => !blocked.includes(parseModel(entry)?.key ?? ""))
+      while (true) {
+        const model = await select(ctx, chain, [mode, ...blocked])
+        if ((model && chainIndex(chain, model) === wanted) || Date.now() >= deadline) return model
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+    }
+
+    // Marks a model the user chose. The role's first model is the role itself, so such a chat keeps following it.
+    function chosen(role: string, model: string): Pick<Selection, "chain" | "manual"> {
+      const chain = roleSettings.configuredChain(role)
+      return chain && startsWith(chain, model) ? { chain: chainText(chain) } : { manual: true }
+    }
+
+    // Moves an idle session to its role's edited chain. Returns whether it did, never touching a chosen model.
+    async function followLocked(sessionID: string): Promise<boolean> {
+      const bound = await ctx.storage.get(sessionID) as Selection | undefined
+      if (!bound || bound.role === "off" || bound.manual || bound.oneShot) return false
+      const chain = roleSettings.configuredChain(bound.role)
+      // A removed role leaves the session on its model until a role is selected or comes back.
+      if (!chain || roleSettings.available(bound.role) !== chain) return false
+      const text = chainText(chain)
+      if (bound.chain === text) return false
+      const session = await ctx.session.get({ sessionID })
+      // Every location's plugin sees the event; only the session's own one may move it.
+      if (session.location && session.location.directory !== ctx.location.directory) return false
+      if (bound.chain === undefined) {
+        // Bound by an earlier version: it follows the role if it works, or began, on the role's first model.
+        if (!startsWith(chain, bound.primary ? modelRef(bound.primary) : bound.model)) return false
+        await ctx.storage.set(sessionID, { ...bound, chain: text })
+        return false
+      }
+      if (!idle(session) || !session.model || modelRef(session.model) !== bound.model) return false
+      if (bound.agent !== undefined && (bound.agent !== session.agent || agentRoles.get(bound.agent) !== bound.role)) return false
+      const now = Date.now()
+      const cooldowns = Object.fromEntries(Object.entries(bound.cooldowns ?? {}).filter(([, until]) => until > now))
+      const next = await selectLoaded(chain, ["first", ...Object.keys(cooldowns)])
+      if (!next) return false
+      const [latest, latestBound] = await Promise.all([ctx.session.get({ sessionID }), ctx.storage.get(sessionID)])
+      if (!idle(latest) || !latest.model || modelRef(latest.model) !== bound.model
+        || JSON.stringify(latestBound) !== JSON.stringify(bound)) return false
+      const state = {
+        role: bound.role, ...(bound.agent !== undefined ? { agent: bound.agent } : {}), chain: text,
+        ...(chainIndex(chain, next) > 0 ? { spareSince: now } : {}), cooldowns,
+      }
+      if (modelRef(next) === bound.model) await ctx.storage.set(sessionID, { ...state, model: bound.model })
+      else await apply(sessionID, next, state)
+      return true
+    }
+
+    // Fleet mail starts turns without the prompt hook, so its idle sessions are moved as soon as the edit loads.
+    // Other chats take it with their next prompt: a switch would only bring old chats to the top of the list.
+    async function followFleet() {
+      let after: string | undefined
+      do {
+        const page = await ctx.storage.scan({ prefix: "ses_", ...(after ? { after } : {}) })
+        for (const { key, value } of page.entries) {
+          if (controller.signal.aborted) return
+          const bound = value as Selection | null
+          const chain = bound?.role ? roleSettings.configuredChain(bound.role) : undefined
+          if (!bound || !chain || bound.manual || bound.chain === chainText(chain)) continue
+          try {
+            const session = await ctx.session.get({ sessionID: key })
+            if (!session.metadata?.fleet || session.location?.directory !== ctx.location.directory
+              || Number(session.time.idle ?? 0) < Date.now() - recentMs) continue
+            await locked(key, () => followLocked(key))
+          } catch {
+            // A session deleted in the meantime has nothing to follow.
+          }
+        }
+        after = page.next
+      } while (after)
+    }
+
     async function selectRole(sessionID: string, role: string, requested?: string) {
       await roleSettings.refresh()
       if (!roleSettings.has(role)) throw new SelectionError("unknown_role", `Unknown role: ${role}`)
@@ -357,19 +446,16 @@ export default {
         if (!chain.includes(requested)) throw new SelectionError("invalid_model", `${requested} is not available for @${role}`)
         chain = [requested]
       }
-      let model = await select(ctx, chain, [mode])
-      // Right after the start the catalog may still lack the role's first model: a session would begin on a spare.
-      const deadline = Math.min(Date.now() + catalogWaitMs, startedAt + catalogSettlesMs)
-      while (chainIndex(chain, model ?? { providerID: "", id: "" }) !== 0 && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100))
-        model = await select(ctx, chain, [mode])
-      }
+      const model = await selectLoaded(chain, [mode])
       if (!model) throw new SelectionError("no_model", `No available model for @${role}`)
       if (!idle(await ctx.session.get({ sessionID }))) {
         throw new SelectionError("session_busy", "Wait for the current turn before changing role")
       }
       pending.delete(sessionID)
-      await apply(sessionID, model, { role, ...(chainIndex(chain, model) > 0 ? { spareSince: Date.now() } : {}) })
+      await apply(sessionID, model, {
+        role, ...(requested ? { manual: true as const } : mode === "first" ? { chain: chainText(chain) } : {}),
+        ...(chainIndex(chain, model) > 0 ? { spareSince: Date.now() } : {}),
+      })
       return model
     }
 
@@ -629,6 +715,7 @@ export default {
                 role,
                 ...(roleAgent !== undefined ? { agent: roleAgent } : {}),
                 ...(previous?.cooldowns ? { cooldowns: previous.cooldowns } : {}),
+                ...chosen(role, model),
                 model,
               })
               await roleRpc.events.emit("selectionChanged", { sessionID })
@@ -639,6 +726,7 @@ export default {
       }
       const failure = pending.get(sessionID)
       pending.delete(sessionID)
+      if (!failure && await followLocked(sessionID)) return
       await fallbackLocked(sessionID, failure, true)
     }
 
@@ -666,6 +754,7 @@ export default {
             role: bound.role,
             ...(bound.agent !== undefined ? { agent: bound.agent } : {}),
             ...(bound.cooldowns ? { cooldowns: bound.cooldowns } : {}),
+            ...chosen(bound.role, currentModel),
             model: currentModel,
           }
           await ctx.storage.set(sessionID, synced)
@@ -694,7 +783,7 @@ export default {
             // but keeps the role fallback instead of disabling it.
             const configured = (await ctx.agent.get({ agentID: agent })).data.model
             if (!configured || modelRef(configured) !== currentModel) {
-              const synced: Selection = { role: automaticRole, agent, model: currentModel }
+              const synced: Selection = { role: automaticRole, agent, ...chosen(automaticRole, currentModel), model: currentModel }
               await ctx.storage.set(sessionID, synced)
               bound = synced
               await roleRpc.events.emit("selectionChanged", { sessionID })
@@ -706,7 +795,7 @@ export default {
             const next = await select(ctx, chain, ["first"])
             if (next && await unchanged()) {
               await apply(sessionID, next, {
-                role: automaticRole, agent, ...(chainIndex(chain, next) > 0 ? { spareSince: Date.now() } : {}),
+                role: automaticRole, agent, chain: chainText(chain), ...(chainIndex(chain, next) > 0 ? { spareSince: Date.now() } : {}),
               })
             }
             return true
@@ -802,7 +891,9 @@ export default {
         if (!next) return true
         if (await unchanged()) {
           await apply(sessionID, next, {
-            role, ...(roleAgent ? { agent: roleAgent } : {}), ...(primary ? { primary, fallbackAt } : {}),
+            role, ...(roleAgent ? { agent: roleAgent } : {}),
+            ...(bound?.chain !== undefined ? { chain: bound.chain } : {}), ...(bound?.manual ? { manual: true as const } : {}),
+            ...(primary ? { primary, fallbackAt } : {}),
             ...(spareSince !== undefined ? { spareSince } : {}), cooldowns,
           }, true)
           if (retry) retry.decision = { retry: true, delay: 0 }
@@ -870,6 +961,9 @@ export default {
               continue
             }
           }
+          // An edit of the role made during the turn waited for its end.
+          if ((event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted")
+            && await locked(sessionID, () => followLocked(sessionID))) continue
           if (!roleSettings.fallbackEnabled()) continue
           // The prompt hook never runs for synthetic inputs, so a session that only gets those would stay on
           // the backup for good. The end of a turn is the one moment to return it to its primary model.
@@ -900,6 +994,9 @@ export default {
       }
     })().catch((error) => {
       if (!controller.signal.aborted) console.warn("opencode-roles: event subscription stopped", error)
+    })
+    void followFleet().catch((error) => {
+      if (!controller.signal.aborted) console.warn("opencode-roles: edited roles not applied to idle sessions", error)
     })
     return () => controller.abort()
   },

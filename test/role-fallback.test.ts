@@ -61,6 +61,7 @@ test("an OpenCode Go limit moves the role session to the next model without a us
       get: async (key: string) => values.get(key),
       set: async (key: string, value: unknown) => { values.set(key, value) },
       remove: async (key: string) => { values.delete(key) },
+      scan: async () => ({ entries: [] }),
     },
     session: {
       get: async () => structuredClone(session),
@@ -155,6 +156,7 @@ async function retrySession(policy = "cooldown-expiry", fallback = true, role = 
       },
       set: async (key: string, value: unknown) => { values.set(key, value) },
       remove: async (key: string) => { values.delete(key) },
+      scan: async () => ({ entries: [] }),
     },
     session: {
       get: async () => structuredClone(session),
@@ -466,6 +468,7 @@ test("a failed event does not stop the Codex account route reset", async () => {
     event: { subscribe: () => events },
     rpc: { register: async () => ({ events: { emit: async () => {} } }) },
     storage: {
+      scan: async () => ({ entries: [] }),
       get: async (key: string) => {
         if (key === "ses_other") throw new Error("storage unavailable")
       },
@@ -828,4 +831,242 @@ test("a role selected right after the start waits for its first model to load", 
   await ctx.rpc("select", { sessionID: "ses_child", role: "implement" })
   expect(ctx.switches).toEqual([implement[0]])
   ctx.dispose()
+})
+
+const astra = { providerID: "openai", id: "gpt-6.3-astra", variant: "medium" }
+const grok = { providerID: "cursor", id: "grok-4.7", variant: "medium" }
+const ref = (model: Model) => `${model.providerID}/${model.id}:${model.variant}`
+
+/** Sessions and storage outlive the plugin: OpenCode sets it up again with every edit of its options. */
+function editableRoles() {
+  const values = new Map<string, any>()
+  const sessions = new Map<string, any>()
+  const hooks = new Map<string, any>()
+  const switches: string[] = []
+  const missing = new Set<string>()
+  const catalog = new Map([haiku, { ...haiku, variant: "medium" }, composer, flash, astra, { ...astra, variant: "low" }, grok]
+    .map((model) => [ref(model), model]))
+  let events = channel<unknown>()
+  let handlers: any
+  let dispose = () => {}
+  return {
+    values, switches, missing,
+    add(id: string, extra: Record<string, unknown> = {}) {
+      const session = {
+        agent: "build", model: undefined as Model | undefined, outcome: "succeeded",
+        location: { directory: "/work" }, time: { busy: 1, idle: Date.now() }, ...extra,
+      }
+      sessions.set(id, session)
+      return session
+    },
+    async edit(roles: Record<string, Model[]>, agentRoles: Record<string, string> = {}, extra: Record<string, unknown> = {}) {
+      dispose()
+      events = channel()
+      dispose = await plugin.setup({
+        options: {
+          roles: Object.fromEntries(Object.entries(roles).map(([name, chain]) => [name, chain.map(ref)])), agentRoles, ...extra,
+        },
+        location: { directory: "/work" },
+        agent: { get: async () => ({ data: {} }) },
+        model: { list: async () => {
+          const byID = new Map<string, any>()
+          for (const [key, { providerID, id, variant }] of catalog) {
+            if (missing.has(key)) continue
+            const entry = byID.get(`${providerID}/${id}`) ?? { providerID, id, enabled: true, status: "active", variants: [] }
+            entry.variants.push({ id: variant })
+            byID.set(`${providerID}/${id}`, entry)
+          }
+          return { data: [...byID.values()] }
+        } },
+        event: { subscribe: () => events },
+        rpc: { register: async (_: unknown, registered: unknown) => {
+          handlers = registered
+          return { events: { emit: async () => {} } }
+        } },
+        storage: {
+          get: async (key: string) => structuredClone(values.get(key)),
+          set: async (key: string, value: unknown) => { values.set(key, structuredClone(value)) },
+          remove: async (key: string) => { values.delete(key) },
+          // Pages of one entry, so a loop that ignores `next` is caught.
+          scan: async ({ prefix, after = "" }: { prefix: string; after?: string }) => {
+            const keys = [...values.keys()].filter((key) => key.startsWith(prefix) && key > after).sort()
+            return { entries: keys.slice(0, 1).map((key) => ({ key, value: structuredClone(values.get(key)) })), next: keys[1] && keys[0] }
+          },
+        },
+        session: {
+          get: async ({ sessionID }: { sessionID: string }) => structuredClone(sessions.get(sessionID)),
+          switchModel: async ({ sessionID, model }: { sessionID: string; model: Model }) => {
+            switches.push(sessionID)
+            sessions.get(sessionID).model = model
+          },
+          hook: async (name: string, fn: unknown) => { hooks.set(name, fn) },
+        },
+        command: { transform: async () => {} },
+      })
+      await Bun.sleep(20)
+    },
+    select: (sessionID: string, role: string, model?: string) => handlers.select({ sessionID, role, model }, {}),
+    prompt: (sessionID: string, model?: Model) => hooks.get("prompt")({
+      sessionID, prompt: { text: "next" },
+      metadata: model ? { model: { providerID: model.providerID, modelID: model.id, variant: model.variant } } : {},
+    }),
+    async ends(sessionID: string, type = "succeeded") {
+      sessions.get(sessionID).time.idle = Date.now()
+      events.push({ type: `session.execution.${type}`, created: Date.now(), data: { sessionID } })
+      await Bun.sleep(20)
+    },
+    retry: (sessionID: string, error: unknown) => hooks.get("retry")({
+      sessionID, agent: "build", model: sessions.get(sessionID).model, error, attempt: 2, decision: { retry: true, delay: 1 },
+    }),
+    dispose: () => dispose(),
+  }
+}
+
+const fleetLead = { metadata: { fleet: { level: "domain-lead" } } }
+
+test("an edited role reaches an idle Fleet session at once and a busy one after its turn", async () => {
+  const world = editableRoles()
+  await world.edit({ lead: [composer, grok] })
+  const waiting = world.add("ses_waiting", fleetLead)
+  const working = world.add("ses_working", fleetLead)
+  await world.select("ses_waiting", "lead")
+  await world.select("ses_working", "lead")
+  working.time = { busy: Date.now(), idle: 0 }
+
+  await world.edit({ lead: [astra, grok] })
+  expect(waiting.model).toEqual(astra)
+  expect(working.model).toEqual(composer)
+  await world.ends("ses_working")
+  expect(working.model).toEqual(astra)
+
+  // Effort alone is an edit too, and an unchanged role switches nothing.
+  await world.edit({ lead: [{ ...astra, variant: "low" }, grok] })
+  expect(waiting.model).toEqual({ ...astra, variant: "low" })
+  const count = world.switches.length
+  await world.edit({ lead: [{ ...astra, variant: "low" }, grok] })
+  await world.ends("ses_waiting")
+  // Only the spare changed: the session keeps its model.
+  await world.edit({ lead: [{ ...astra, variant: "low" }, composer] })
+  expect(world.switches.length).toBe(count)
+  world.dispose()
+})
+
+test("an ordinary chat takes an edited role with its next prompt and is not touched before", async () => {
+  const world = editableRoles()
+  await world.edit({ default: [composer, grok] }, { build: "default" })
+  const chat = world.add("ses_chat")
+  await world.prompt("ses_chat")
+  expect(chat.model).toEqual(composer)
+  await world.edit({ default: [astra, grok] }, { build: "default" })
+  expect(chat.model).toEqual(composer)
+  await world.prompt("ses_chat")
+  expect(chat.model).toEqual(astra)
+  world.dispose()
+})
+
+test("a model the user chose stays when the role is edited", async () => {
+  const world = editableRoles()
+  await world.edit({ default: [composer, grok] }, { build: "default" })
+  const picked = world.add("ses_picked", { ...fleetLead, model: astra })
+  await world.prompt("ses_picked", astra)
+  const switched = world.add("ses_switched", fleetLead)
+  await world.prompt("ses_switched")
+  switched.model = astra
+  await world.prompt("ses_switched")
+  const requested = world.add("ses_requested", fleetLead)
+  await world.select("ses_requested", "default", ref(grok))
+
+  await world.edit({ default: [flash, composer] }, { build: "default" })
+  for (const id of ["ses_picked", "ses_switched", "ses_requested"]) {
+    await world.prompt(id)
+    await world.ends(id)
+  }
+  expect([picked.model, switched.model, requested.model]).toEqual([astra, astra, grok])
+
+  // A limit still moves it along the role, and it comes back to the chosen model.
+  await world.retry("ses_picked", limited)
+  expect(picked.model).toEqual(flash)
+  world.values.get("ses_picked").cooldowns = {}
+  world.values.get("ses_picked").fallbackAt = 0
+  await world.ends("ses_picked")
+  expect(picked.model).toEqual(astra)
+  world.dispose()
+})
+
+test("a session on a spare model moves to the edited chain without its limited model", async () => {
+  const world = editableRoles()
+  await world.edit({ lead: [composer, flash] })
+  const lead = world.add("ses_lead", fleetLead)
+  await world.select("ses_lead", "lead")
+  await world.retry("ses_lead", { ...limited, retryAfterMs: 60 * 60_000 })
+  expect(lead.model).toEqual(flash)
+
+  await world.edit({ lead: [composer, astra, flash] })
+  expect(lead.model).toEqual(astra)
+  expect(world.values.get("ses_lead").primary).toBeUndefined()
+  world.values.get("ses_lead").cooldowns = {}
+  world.values.get("ses_lead").spareSince = 0
+  await world.ends("ses_lead")
+  expect(lead.model).toEqual(composer)
+  world.dispose()
+})
+
+test("a removed role leaves its session as it is until the role returns", async () => {
+  const world = editableRoles()
+  await world.edit({ lead: [composer, flash], other: [grok] })
+  const lead = world.add("ses_lead", fleetLead)
+  await world.select("ses_lead", "lead")
+  await world.edit({ other: [grok] })
+  await world.prompt("ses_lead")
+  await world.ends("ses_lead")
+  expect(lead.model).toEqual(composer)
+  await world.edit({ other: [grok], lead: [astra] })
+  expect(lead.model).toEqual(astra)
+  world.dispose()
+})
+
+test("a session bound by an earlier version follows only from the role's first model", async () => {
+  const world = editableRoles()
+  world.add("ses_first", { ...fleetLead, model: composer })
+  world.add("ses_other", { ...fleetLead, model: grok })
+  world.values.set("ses_first", { role: "lead", model: "cursor/composer-2.5#Standard" })
+  world.values.set("ses_other", { role: "lead", model: "cursor/grok-4.7#medium" })
+  await world.edit({ lead: [composer, flash] })
+  await world.edit({ lead: [astra] })
+  expect(world.switches).toEqual(["ses_first"])
+  world.dispose()
+})
+
+test("an edit does not move sessions of another place, old ones or one-shot turns", async () => {
+  const world = editableRoles()
+  await world.edit({ lead: [composer, flash] })
+  for (const id of ["ses_elsewhere", "ses_old", "ses_off"]) {
+    world.add(id, fleetLead)
+    await world.select(id, "lead")
+  }
+  Object.assign(world.add("ses_elsewhere", fleetLead), { model: composer, location: { directory: "/other" } })
+  Object.assign(world.add("ses_old", fleetLead), { model: composer, time: { busy: 1, idle: Date.now() - 8 * 24 * 60 * 60_000 } })
+  world.values.set("ses_off", { role: "off" })
+  world.switches.length = 0
+  await world.edit({ lead: [astra] })
+  await world.ends("ses_elsewhere")
+  await world.ends("ses_off")
+  expect(world.switches).toEqual([])
+  await world.ends("ses_old")
+  expect(world.switches).toEqual(["ses_old"])
+  world.dispose()
+})
+
+test("an edit waits for the new first model to load instead of moving sessions to a spare", async () => {
+  const world = editableRoles()
+  await world.edit({ lead: [composer, flash] })
+  const lead = world.add("ses_lead", fleetLead)
+  await world.select("ses_lead", "lead")
+  world.missing.add(ref(astra)).add(ref({ ...astra, variant: "low" }))
+  setTimeout(() => world.missing.clear(), 250)
+  await world.edit({ lead: [astra, grok] })
+  expect(lead.model).toEqual(composer)
+  await Bun.sleep(400)
+  expect(lead.model).toEqual(astra)
+  world.dispose()
 })

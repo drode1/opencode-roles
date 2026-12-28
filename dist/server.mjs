@@ -812,8 +812,12 @@ function sessionModelReference(model) {
 }
 var modelKey = (model) => catalogKey(model.providerID, model.id);
 var chainIndex = (chain, model) => chain.findIndex((entry) => parseModel(entry)?.key === modelKey(model));
+var startsWith = (chain, model) => model !== undefined && sessionModelReference(model)?.toLowerCase() === parseModel(chain[0] ?? "")?.reference.toLowerCase();
 var catalogSettlesMs = 1e4;
 var catalogWaitMs = 3000;
+var recentMs = 7 * 24 * 60 * 60000;
+var chainText = (chain) => chain.join(`
+`);
 async function loadSelector() {
   const bytes = await readFile(new URL("./roles.wasm", import.meta.url));
   const { instance } = await WebAssembly.instantiate(bytes);
@@ -927,6 +931,85 @@ var src_default = {
         throw new Error("No available model for @" + role);
       return model;
     }
+    async function selectLoaded(chain, [mode, ...blocked]) {
+      const deadline = Math.min(Date.now() + catalogWaitMs, startedAt + catalogSettlesMs);
+      const wanted = chain.findIndex((entry) => !blocked.includes(parseModel(entry)?.key ?? ""));
+      while (true) {
+        const model = await select(ctx, chain, [mode, ...blocked]);
+        if (model && chainIndex(chain, model) === wanted || Date.now() >= deadline)
+          return model;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+    function chosen(role, model) {
+      const chain = roleSettings.configuredChain(role);
+      return chain && startsWith(chain, model) ? { chain: chainText(chain) } : { manual: true };
+    }
+    async function followLocked(sessionID) {
+      const bound = await ctx.storage.get(sessionID);
+      if (!bound || bound.role === "off" || bound.manual || bound.oneShot)
+        return false;
+      const chain = roleSettings.configuredChain(bound.role);
+      if (!chain || roleSettings.available(bound.role) !== chain)
+        return false;
+      const text = chainText(chain);
+      if (bound.chain === text)
+        return false;
+      const session = await ctx.session.get({ sessionID });
+      if (session.location && session.location.directory !== ctx.location.directory)
+        return false;
+      if (bound.chain === undefined) {
+        if (!startsWith(chain, bound.primary ? modelRef(bound.primary) : bound.model))
+          return false;
+        await ctx.storage.set(sessionID, { ...bound, chain: text });
+        return false;
+      }
+      if (!idle(session) || !session.model || modelRef(session.model) !== bound.model)
+        return false;
+      if (bound.agent !== undefined && (bound.agent !== session.agent || agentRoles.get(bound.agent) !== bound.role))
+        return false;
+      const now = Date.now();
+      const cooldowns = Object.fromEntries(Object.entries(bound.cooldowns ?? {}).filter(([, until]) => until > now));
+      const next = await selectLoaded(chain, ["first", ...Object.keys(cooldowns)]);
+      if (!next)
+        return false;
+      const [latest, latestBound] = await Promise.all([ctx.session.get({ sessionID }), ctx.storage.get(sessionID)]);
+      if (!idle(latest) || !latest.model || modelRef(latest.model) !== bound.model || JSON.stringify(latestBound) !== JSON.stringify(bound))
+        return false;
+      const state = {
+        role: bound.role,
+        ...bound.agent !== undefined ? { agent: bound.agent } : {},
+        chain: text,
+        ...chainIndex(chain, next) > 0 ? { spareSince: now } : {},
+        cooldowns
+      };
+      if (modelRef(next) === bound.model)
+        await ctx.storage.set(sessionID, { ...state, model: bound.model });
+      else
+        await apply(sessionID, next, state);
+      return true;
+    }
+    async function followFleet() {
+      let after;
+      do {
+        const page = await ctx.storage.scan({ prefix: "ses_", ...after ? { after } : {} });
+        for (const { key, value } of page.entries) {
+          if (controller.signal.aborted)
+            return;
+          const bound = value;
+          const chain = bound?.role ? roleSettings.configuredChain(bound.role) : undefined;
+          if (!bound || !chain || bound.manual || bound.chain === chainText(chain))
+            continue;
+          try {
+            const session = await ctx.session.get({ sessionID: key });
+            if (!session.metadata?.fleet || session.location?.directory !== ctx.location.directory || Number(session.time.idle ?? 0) < Date.now() - recentMs)
+              continue;
+            await locked(key, () => followLocked(key));
+          } catch {}
+        }
+        after = page.next;
+      } while (after);
+    }
     async function selectRole(sessionID, role, requested) {
       await roleSettings.refresh();
       if (!roleSettings.has(role))
@@ -943,19 +1026,18 @@ var src_default = {
           throw new SelectionError("invalid_model", `${requested} is not available for @${role}`);
         chain = [requested];
       }
-      let model = await select(ctx, chain, [mode]);
-      const deadline = Math.min(Date.now() + catalogWaitMs, startedAt + catalogSettlesMs);
-      while (chainIndex(chain, model ?? { providerID: "", id: "" }) !== 0 && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        model = await select(ctx, chain, [mode]);
-      }
+      const model = await selectLoaded(chain, [mode]);
       if (!model)
         throw new SelectionError("no_model", `No available model for @${role}`);
       if (!idle(await ctx.session.get({ sessionID }))) {
         throw new SelectionError("session_busy", "Wait for the current turn before changing role");
       }
       pending.delete(sessionID);
-      await apply(sessionID, model, { role, ...chainIndex(chain, model) > 0 ? { spareSince: Date.now() } : {} });
+      await apply(sessionID, model, {
+        role,
+        ...requested ? { manual: true } : mode === "first" ? { chain: chainText(chain) } : {},
+        ...chainIndex(chain, model) > 0 ? { spareSince: Date.now() } : {}
+      });
       return model;
     }
     async function sessionInfo(sessionID) {
@@ -1193,6 +1275,7 @@ var src_default = {
                 role,
                 ...roleAgent !== undefined ? { agent: roleAgent } : {},
                 ...previous?.cooldowns ? { cooldowns: previous.cooldowns } : {},
+                ...chosen(role, model),
                 model
               });
               await roleRpc.events.emit("selectionChanged", { sessionID });
@@ -1203,6 +1286,8 @@ var src_default = {
       }
       const failure = pending.get(sessionID);
       pending.delete(sessionID);
+      if (!failure && await followLocked(sessionID))
+        return;
       await fallbackLocked(sessionID, failure, true);
     }
     async function fallbackLocked(sessionID, failure, prompt, retry) {
@@ -1231,6 +1316,7 @@ var src_default = {
             role: bound.role,
             ...bound.agent !== undefined ? { agent: bound.agent } : {},
             ...bound.cooldowns ? { cooldowns: bound.cooldowns } : {},
+            ...chosen(bound.role, currentModel),
             model: currentModel
           };
           await ctx.storage.set(sessionID, synced);
@@ -1253,7 +1339,7 @@ var src_default = {
           if (currentModel !== undefined && currentModel !== bound?.model) {
             const configured = (await ctx.agent.get({ agentID: agent })).data.model;
             if (!configured || modelRef(configured) !== currentModel) {
-              const synced = { role: automaticRole, agent, model: currentModel };
+              const synced = { role: automaticRole, agent, ...chosen(automaticRole, currentModel), model: currentModel };
               await ctx.storage.set(sessionID, synced);
               bound = synced;
               await roleRpc.events.emit("selectionChanged", { sessionID });
@@ -1268,6 +1354,7 @@ var src_default = {
               await apply(sessionID, next, {
                 role: automaticRole,
                 agent,
+                chain: chainText(chain),
                 ...chainIndex(chain, next) > 0 ? { spareSince: Date.now() } : {}
               });
             }
@@ -1364,6 +1451,8 @@ var src_default = {
           await apply(sessionID, next, {
             role,
             ...roleAgent ? { agent: roleAgent } : {},
+            ...bound?.chain !== undefined ? { chain: bound.chain } : {},
+            ...bound?.manual ? { manual: true } : {},
             ...primary ? { primary, fallbackAt } : {},
             ...spareSince !== undefined ? { spareSince } : {},
             cooldowns
@@ -1430,6 +1519,8 @@ var src_default = {
               continue;
             }
           }
+          if ((event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted") && await locked(sessionID, () => followLocked(sessionID)))
+            continue;
           if (!roleSettings.fallbackEnabled())
             continue;
           if (event.type === "session.execution.succeeded") {
@@ -1461,6 +1552,10 @@ var src_default = {
     })().catch((error) => {
       if (!controller.signal.aborted)
         console.warn("opencode-roles: event subscription stopped", error);
+    });
+    followFleet().catch((error) => {
+      if (!controller.signal.aborted)
+        console.warn("opencode-roles: edited roles not applied to idle sessions", error);
     });
     return () => controller.abort();
   }
