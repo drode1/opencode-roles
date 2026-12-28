@@ -783,6 +783,11 @@ function fallbackError(error, retry) {
   if (!retry && ["provider.transport", "provider.internal", "provider.timeout", "provider.no-route"].includes(type))
     return type;
 }
+function namesModel(message, { providerID, id }) {
+  const name = `${providerID}/${id}`;
+  const at = message?.indexOf(name) ?? -1;
+  return at >= 0 && /^(?:$|:\s|\.?\s|\.$)/.test(message.slice(at + name.length));
+}
 function accountRotators() {
   const shared = globalThis[Symbol.for("eremezov.opencode.account-rotation")];
   return shared instanceof Set ? shared : [];
@@ -1302,6 +1307,9 @@ var src_default = {
             }
           } else if (next = await recovered()) {
             primary = undefined;
+          } else if (attempt.error === "provider.no-route" && (next = await select(ctx, chain, ["first", modelRef(failed), ...Object.keys(cooldowns)]))) {
+            primary ??= failed;
+            fallbackAt ??= attempt.failedAt;
           } else {
             if (bound && cooldowns[`${failed.providerID}/${failed.id}`] > now && await unchanged()) {
               await ctx.storage.set(sessionID, { ...bound, cooldowns });
@@ -1326,6 +1334,14 @@ var src_default = {
         console.warn("opencode-roles: fallback skipped", error instanceof Error ? error.message : error);
         return false;
       }
+    }
+    async function unavailableModel(sessionID, error) {
+      if (error.type !== "provider.no-route")
+        return;
+      const session = await ctx.session.get({ sessionID });
+      if (session.location?.directory !== ctx.location.directory)
+        return;
+      return session.model && namesModel(error.message, session.model) ? session.model : undefined;
     }
     await ctx.session.hook("retry", async (event) => {
       if (forgetAccount && event.model.providerID === "openai" && event.decision.retry && event.decision.delay === 0)
@@ -1374,11 +1390,12 @@ var src_default = {
           }
           if (!roleSettings.fallbackEnabled())
             continue;
-          if (event.type === "session.execution.failed" && step && error) {
+          if (event.type === "session.execution.failed" && error) {
             const type = fallbackError(error, false);
-            if (!type)
+            const failed = type && (step?.model ?? await unavailableModel(sessionID, error));
+            if (!type || !failed)
               continue;
-            const failure = { model: step.model, error: type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) };
+            const failure = { model: failed, error: type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) };
             pending.set(sessionID, failure);
             locked(sessionID, async () => {
               if (pending.get(sessionID) === failure && await fallbackLocked(sessionID, failure, false) && pending.get(sessionID) === failure)

@@ -22,6 +22,7 @@ interface Session {
   agent?: string
   model?: Model
   outcome?: string
+  location?: { directory: string }
   time: { busy?: number | Date; idle?: number | Date }
 }
 
@@ -183,6 +184,13 @@ function fallbackError(error: ErrorInfo, retry: boolean): string | undefined {
   }
   // Retry-After also occurs on 503. Only accelerate throttling, leaving other retries to OpenCode.
   if (!retry && ["provider.transport", "provider.internal", "provider.timeout", "provider.no-route"].includes(type)) return type
+}
+
+/** Whether OpenCode's error names exactly this model, not a longer ID that starts the same. */
+function namesModel(message: string | undefined, { providerID, id }: Model): boolean {
+  const name = `${providerID}/${id}`
+  const at = message?.indexOf(name) ?? -1
+  return at >= 0 && /^(?:$|:\s|\.?\s|\.$)/.test(message!.slice(at + name.length))
 }
 
 // Published by opencode-subscription-fallback when it is installed.
@@ -726,6 +734,11 @@ export default {
           } else if ((next = await recovered())) {
             // With no backup left, the delay must not keep the session on a failing model.
             primary = undefined
+          } else if (attempt.error === "provider.no-route"
+            && (next = await select(ctx, chain, ["first", modelRef(failed), ...Object.keys(cooldowns)]))) {
+            // An unavailable model answers nothing at all: any model of the chain that is not cooling down is better.
+            primary ??= failed
+            fallbackAt ??= attempt.failedAt
           } else {
             // Keep the final cooldown across a later return to the primary, without binding a new role.
             if (bound && cooldowns[`${failed.providerID}/${failed.id}`] > now && await unchanged()) {
@@ -746,6 +759,16 @@ export default {
         console.warn("opencode-roles: fallback skipped", error instanceof Error ? error.message : error)
         return false
       }
+    }
+
+    // OpenCode resolves the model before it starts a step. A model that has left the catalog fails the turn
+    // with neither a step nor a retry, so the failed model is the one the session still has.
+    async function unavailableModel(sessionID: string, error: ErrorInfo): Promise<Model | undefined> {
+      if (error.type !== "provider.no-route") return
+      const session = await ctx.session.get({ sessionID })
+      // Every location's plugin sees the event; only the session's own one may move it.
+      if (session.location?.directory !== ctx.location.directory) return
+      return session.model && namesModel(error.message, session.model) ? session.model : undefined
     }
 
     await ctx.session.hook("retry", async (event: RetryEvent) => {
@@ -795,10 +818,11 @@ export default {
             }
           }
           if (!roleSettings.fallbackEnabled()) continue
-          if (event.type === "session.execution.failed" && step && error) {
+          if (event.type === "session.execution.failed" && error) {
             const type = fallbackError(error, false)
-            if (!type) continue
-            const failure = { model: step.model, error: type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) }
+            const failed = type && (step?.model ?? await unavailableModel(sessionID, error))
+            if (!type || !failed) continue
+            const failure = { model: failed, error: type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) }
             pending.set(sessionID, failure)
             // OpenCode runs the prompt hook only for user prompts. Synthetic inputs from plugins and goals
             // start the next turn without it, so leave the failed model before that turn starts.

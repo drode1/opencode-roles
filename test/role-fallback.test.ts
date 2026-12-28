@@ -118,7 +118,10 @@ async function retrySession(policy = "cooldown-expiry", fallback = true, role = 
   const sessionID = "ses_child"
   const agent = root ? "build" : role === "light" ? "activecollab-mr-agent" : "ai-review-fixer-agent"
   const models = role === "light" ? [haiku, composer, flash, go] : implement
-  const session = { agent, parentID: root ? undefined : "ses_parent", model: models[0], outcome: "", time: { busy: 2, idle: 1 } }
+  const session = {
+    agent, parentID: root ? undefined : "ses_parent", model: models[0], outcome: "",
+    location: { directory: "/work" }, time: { busy: 2, idle: 1 },
+  }
   const events = channel<unknown>()
   const disabled: Model[] = []
   let onList: (() => void) | undefined
@@ -661,4 +664,48 @@ test("account rotation runs before the role changes the model", async () => {
   } finally {
     delete global[key]
   }
+})
+
+// OpenCode fails such a turn while it resolves the model: no step starts and no retry hook runs.
+const unavailable = (model: Model) => (
+  { type: "provider.no-route", message: `Model unavailable: ${model.providerID}/${model.id}` }
+)
+
+test("a model that left the catalog hands the session to the next one without a step or a prompt", async () => {
+  const ctx = await retrySession("cooldown-expiry", true, "implement")
+  await ctx.prompt()
+  ctx.disabled.push(implement[0])
+  await ctx.failed(10, unavailable(implement[0]))
+  expect(ctx.session.model).toEqual(implement[1])
+  expect(ctx.state().model).toBe("opencode-go/deepseek-v4.1-flash#high")
+  // The same failure seen twice must not skip a model.
+  await ctx.failed(10, unavailable(implement[0]))
+  expect(ctx.switches).toEqual([implement[0], implement[1]])
+  ctx.dispose()
+})
+
+test("a failure without a step moves only its own model, in its own location, for a missing route", async () => {
+  const ctx = await retrySession("cooldown-expiry", true, "implement")
+  await ctx.prompt()
+  await ctx.failed(10, unavailable({ ...implement[0], id: `${implement[0].id}-2` }))
+  await ctx.failed(11, { type: "provider.no-route" })
+  await ctx.failed(12, limited)
+  ctx.session.location.directory = "/other"
+  await ctx.failed(13, unavailable(implement[0]))
+  expect(ctx.session.model).toEqual(implement[0])
+  ctx.dispose()
+})
+
+test("an unavailable last model returns to any model of the chain that is not cooling down", async () => {
+  const ctx = await retrySession()
+  await ctx.prompt()
+  for (let i = 0; i < 3; i++) expect(await ctx.retry(limited)).toBe(0)
+  expect(ctx.session.model).toEqual(go)
+  delete ctx.state().cooldowns["cursor/composer-2.5"]
+  ctx.session.time.idle = 3
+  ctx.disabled.push(go)
+  await ctx.failed(20, unavailable(go))
+  expect(ctx.session.model).toEqual(composer)
+  expect(ctx.state().primary).toEqual(haiku)
+  ctx.dispose()
 })
