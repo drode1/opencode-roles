@@ -188,6 +188,9 @@ jobs:
     concurrency:
       group: release-bump
       cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
     container:
       image: rust:1.100.1-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd
     env:
@@ -229,7 +232,9 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
-        run: bash .deploy/ci-bump-and-tag.sh
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          bash .deploy/ci-bump-and-tag.sh
 
   release:
     needs: [select, check]
