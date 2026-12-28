@@ -15,7 +15,8 @@
 ## Репозитории и выпуски
 
 - Основной репозиторий - GitHub `drode1/opencode-roles`: ветки, PR, версии и релизы появляются там. Выпуск делает job `bump` в `.github/workflows/github-release.yml`. Коммит без выпуска помечай `[skip release]`.
-- Forgejo `e.remezov/opencode-roles` - копия GitHub. Коммиты и теги в него не отправляй. Автоматическая синхронизация пока не настроена.
+- Forgejo `e.remezov/opencode-roles` - приватное pull-зеркало: ветки и теги приходят из GitHub раз в 8 часов, push туда запрещён, Actions выключены.
+- Релиз с заметками и файлами переносит в Forgejo последний шаг job `release` (`.deploy/forgejo-release.py`, секрет `FORGEJO_TOKEN` только на этот репозиторий). Если шаг упал, запусти workflow вручную с тегом. Правки уже опубликованного релиза переносятся тем же запуском.
 
 ## Локализация
 

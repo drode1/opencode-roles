@@ -246,6 +246,12 @@ jobs:
       group: release-${{ needs.select.outputs.tag }}
       cancel-in-progress: false
     steps:
+      # Tags made before the script existed do not carry it, so take it from the workflow revision.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: .deploy
       - uses: actions/download-artifact@v4
         with:
           name: packages
@@ -265,3 +271,10 @@ jobs:
           else
             gh release create "$TAG" out/* --title "$TAG" --generate-notes --verify-tag
           fi
+      - name: Mirror release to Forgejo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.select.outputs.tag }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: python3 .deploy/forgejo-release.py "$TAG"
