@@ -8,7 +8,7 @@ MANIFEST="$ROOT/.deploy/version-manifest.py"
 : "${GITHUB_SHA:?GITHUB_SHA is required}"
 : "${GITHUB_REF_NAME:?GITHUB_REF_NAME is required}"
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
-: "${GITHUB_SERVER_URL:?GITHUB_SERVER_URL is required}"
+: "${GITHUB_API_URL:?GITHUB_API_URL is required}"
 : "${GITHUB_TOKEN:?GITHUB_TOKEN is required}"
 
 log() { printf '%s\n' "$*" >&2; }
@@ -16,8 +16,8 @@ die() { log "Ошибка: $*"; exit 1; }
 
 cd "$ROOT"
 [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]] || die 'HEAD не совпадает с проверенным коммитом'
-git config user.name 'forgejo-actions[bot]'
-git config user.email 'forgejo-actions[bot]@users.noreply.local'
+git config user.name 'github-actions[bot]'
+git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
 current_version=$(python3 "$MANIFEST" version "$ROOT" "$CONFIG")
 next_patch() { python3 "$MANIFEST" next-patch "$ROOT" "$CONFIG"; }
@@ -29,42 +29,16 @@ tag_commit() {
       '$2 == peeled {commit=$1} $2 == plain {raw=$1} END {if (commit != "") print commit; else print raw}'
 }
 
-api_base="${GITHUB_SERVER_URL%/}/api/v1/repos/${GITHUB_REPOSITORY}"
-create_release() {
+# Тег, отправленный встроенным токеном, не запускает workflow, поэтому выпуск запускается явно.
+dispatch_release() {
   local tag=$1
-  local payload body code
-  payload=$(TAG="$tag" REF="$GITHUB_REF_NAME" python3 -c \
-    'import json, os; tag=os.environ["TAG"]; ref=os.environ["REF"]; print(json.dumps({"tag_name":tag,"target_commitish":ref,"name":"Релиз "+tag,"body":"Автоматический релиз из "+ref}, ensure_ascii=False))')
-  body=$(mktemp)
-  code=$(curl -sS -o "$body" -w '%{http_code}' \
+  curl -fsS --output /dev/null \
     --request POST \
-    --header "Authorization: token ${GITHUB_TOKEN}" \
-    --header 'Content-Type: application/json' \
-    --data "$payload" \
-    "${api_base}/releases") || { rm -f -- "$body"; return 1; }
-
-  case "$code" in
-    201)
-      log "Создан Forgejo Release ${tag}"
-      ;;
-    409)
-      if ! curl -fsS --header "Authorization: token ${GITHUB_TOKEN}" \
-        "${api_base}/releases/tags/${tag}" |
-        python3 -c 'import json, sys; release=json.load(sys.stdin); sys.exit(release.get("tag_name") != sys.argv[1] or release.get("draft") is not False)' "$tag"; then
-        cat "$body" >&2 || true
-        rm -f -- "$body"
-        die "конфликт, но опубликованный релиз ${tag} не найден"
-      fi
-      log "Forgejo Release ${tag} уже существует"
-      ;;
-    *)
-      log "Не удалось создать Forgejo Release ${tag}: HTTP ${code}"
-      cat "$body" >&2 || true
-      rm -f -- "$body"
-      return 1
-      ;;
-  esac
-  rm -f -- "$body"
+    --header "Authorization: Bearer ${GITHUB_TOKEN}" \
+    --header 'Accept: application/vnd.github+json' \
+    --data "{\"ref\":\"${GITHUB_REF_NAME}\",\"inputs\":{\"tag\":\"${tag}\"}}" \
+    "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/github-release.yml/dispatches"
+  log "Запустил выпуск ${tag}"
 }
 
 publish_tag() {
@@ -79,7 +53,7 @@ publish_tag() {
     git tag -a "$tag" "$ref" -m "Релиз ${tag}"
     git push origin "refs/tags/${tag}"
   fi
-  create_release "$tag"
+  dispatch_release "$tag"
 }
 
 # Повторный запуск упавшего release-job может увидеть уже отправленный bump-коммит.
