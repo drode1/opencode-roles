@@ -629,7 +629,7 @@ export default {
         let bound = await ctx.storage.get(sessionID) as Selection | undefined
         if (bound?.role === "off") return true
         const fallback = roleSettings.fallbackEnabled()
-        const revert = !retry && fallback && roleSettings.fallbackRevert() !== "never" ? bound?.primary : undefined
+        let revert = !retry && fallback && roleSettings.fallbackRevert() !== "never" ? bound?.primary : undefined
         if (!agentRoles.size && !failure && !revert) return true
 
         const session = await ctx.session.get({ sessionID })
@@ -648,6 +648,7 @@ export default {
           }
           await ctx.storage.set(sessionID, synced)
           bound = synced
+          revert = undefined
           await roleRpc.events.emit("selectionChanged", { sessionID })
         }
         async function unchanged() {
@@ -661,7 +662,9 @@ export default {
         const agentChanged = bound?.agent !== undefined && (bound.agent !== agent || bound.role !== automaticRole)
         // A subagent can reach retry before its first user prompt.
         if (retry && agentChanged) return true
-        if (!retry && !prompt && (agentChanged || (agent && automaticRole && !bound))) return false
+        // A failed turn needs another model whether or not a user ever wrote here. The rest waits for a prompt.
+        const failedTurn = !prompt && failure !== undefined
+        if (!retry && !prompt && (agentChanged || (!failedTurn && agent && automaticRole && !bound))) return false
         if (agent && automaticRole && (!bound || agentChanged)) {
           if (currentModel !== undefined && currentModel !== bound?.model) {
             // An explicitly chosen model wins over the model configured in the agent's frontmatter,
@@ -672,10 +675,10 @@ export default {
               await ctx.storage.set(sessionID, synced)
               bound = synced
               await roleRpc.events.emit("selectionChanged", { sessionID })
-              if (!retry) return true
+              if (!retry && !failedTurn) return true
             }
           }
-          if (!retry) {
+          if (!retry && !failedTurn) {
             const next = await select(ctx, roleSettings.configuredChain(automaticRole)!, ["first"])
             if (next && await unchanged()) await apply(sessionID, next, { role: automaticRole, agent })
             return true
@@ -689,7 +692,7 @@ export default {
           return true
         }
         if (!fallback || (!failure && !revert) || (bound && bound.model !== currentModel)) return true
-        if (!retry && !prompt && session.outcome !== "failed") return false
+        if (failedTurn && !retry && session.outcome !== "failed") return false
         // Check the failed attempt before considering a return to the primary.
         if (failure && session.model && (session.model.providerID !== failure.model.providerID || session.model.id !== failure.model.id
           || (session.model.variant && session.model.variant !== "default" && session.model.variant !== failure.model.variant))) return true
@@ -818,6 +821,13 @@ export default {
             }
           }
           if (!roleSettings.fallbackEnabled()) continue
+          // The prompt hook never runs for synthetic inputs, so a session that only gets those would stay on
+          // the backup for good. The end of a turn is the one moment to return it to its primary model.
+          if (event.type === "session.execution.succeeded") {
+            const bound = await ctx.storage.get(sessionID) as Selection | undefined
+            if (bound?.primary) await locked(sessionID, () => fallbackLocked(sessionID, undefined, false))
+            continue
+          }
           if (event.type === "session.execution.failed" && error) {
             const type = fallbackError(error, false)
             const failed = type && (step?.model ?? await unavailableModel(sessionID, error))

@@ -1200,7 +1200,7 @@ var src_default = {
         if (bound?.role === "off")
           return true;
         const fallback = roleSettings.fallbackEnabled();
-        const revert = !retry && fallback && roleSettings.fallbackRevert() !== "never" ? bound?.primary : undefined;
+        let revert = !retry && fallback && roleSettings.fallbackRevert() !== "never" ? bound?.primary : undefined;
         if (!agentRoles.size && !failure && !revert)
           return true;
         const session = await ctx.session.get({ sessionID });
@@ -1220,6 +1220,7 @@ var src_default = {
           };
           await ctx.storage.set(sessionID, synced);
           bound = synced;
+          revert = undefined;
           await roleRpc.events.emit("selectionChanged", { sessionID });
         }
         async function unchanged() {
@@ -1229,7 +1230,8 @@ var src_default = {
         const agentChanged = bound?.agent !== undefined && (bound.agent !== agent || bound.role !== automaticRole);
         if (retry && agentChanged)
           return true;
-        if (!retry && !prompt && (agentChanged || agent && automaticRole && !bound))
+        const failedTurn = !prompt && failure !== undefined;
+        if (!retry && !prompt && (agentChanged || !failedTurn && agent && automaticRole && !bound))
           return false;
         if (agent && automaticRole && (!bound || agentChanged)) {
           if (currentModel !== undefined && currentModel !== bound?.model) {
@@ -1239,11 +1241,11 @@ var src_default = {
               await ctx.storage.set(sessionID, synced);
               bound = synced;
               await roleRpc.events.emit("selectionChanged", { sessionID });
-              if (!retry)
+              if (!retry && !failedTurn)
                 return true;
             }
           }
-          if (!retry) {
+          if (!retry && !failedTurn) {
             const next = await select(ctx, roleSettings.configuredChain(automaticRole), ["first"]);
             if (next && await unchanged())
               await apply(sessionID, next, { role: automaticRole, agent });
@@ -1259,7 +1261,7 @@ var src_default = {
         }
         if (!fallback || !failure && !revert || bound && bound.model !== currentModel)
           return true;
-        if (!retry && !prompt && session.outcome !== "failed")
+        if (failedTurn && !retry && session.outcome !== "failed")
           return false;
         if (failure && session.model && (session.model.providerID !== failure.model.providerID || session.model.id !== failure.model.id || session.model.variant && session.model.variant !== "default" && session.model.variant !== failure.model.variant))
           return true;
@@ -1390,6 +1392,12 @@ var src_default = {
           }
           if (!roleSettings.fallbackEnabled())
             continue;
+          if (event.type === "session.execution.succeeded") {
+            const bound = await ctx.storage.get(sessionID);
+            if (bound?.primary)
+              await locked(sessionID, () => fallbackLocked(sessionID, undefined, false));
+            continue;
+          }
           if (event.type === "session.execution.failed" && error) {
             const type = fallbackError(error, false);
             const failed = type && (step?.model ?? await unavailableModel(sessionID, error));

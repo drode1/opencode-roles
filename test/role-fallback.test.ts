@@ -180,6 +180,12 @@ async function retrySession(policy = "cooldown-expiry", fallback = true, role = 
       events.push({ type: "session.step.started", created, location: { directory: "/work" }, data: { sessionID, model: session.model } })
       await new Promise(resolve => setImmediate(resolve))
     },
+    async succeeded(created: number) {
+      session.outcome = "succeeded"
+      session.time.idle = 3
+      events.push({ type: "session.execution.succeeded", created, data: { sessionID } })
+      await new Promise(resolve => setImmediate(resolve))
+    },
     async failed(created: number, error: unknown, model?: Model) {
       session.outcome = "failed"
       events.push({ type: "session.execution.failed", created, data: { sessionID, error, model } })
@@ -707,5 +713,51 @@ test("an unavailable last model returns to any model of the chain that is not co
   await ctx.failed(20, unavailable(go))
   expect(ctx.session.model).toEqual(composer)
   expect(ctx.state().primary).toEqual(haiku)
+  ctx.dispose()
+})
+
+// Fleet mail, goals and finished shells start turns with synthetic inputs, and those never reach the prompt hook.
+test("a session driven by synthetic inputs returns to its primary model at the end of a turn", async () => {
+  const ctx = await retrySession()
+  expect(await ctx.retry(limited)).toBe(0)
+  await ctx.step(10)
+  await ctx.succeeded(20)
+  expect(ctx.session.model).toEqual(composer)
+  expirePrimary(ctx.state())
+  await ctx.step(30)
+  await ctx.succeeded(40)
+  expect(ctx.session.model).toEqual(haiku)
+  expect(ctx.state().primary).toBeUndefined()
+  await ctx.succeeded(50)
+  expect(ctx.switches).toEqual([composer, haiku])
+  ctx.dispose()
+})
+
+test("the end of a turn keeps the backup when returning is off or the user chose the model", async () => {
+  const never = await retrySession("never")
+  expect(await never.retry(limited)).toBe(0)
+  expirePrimary(never.state())
+  await never.succeeded(20)
+  expect(never.session.model).toEqual(composer)
+  never.dispose()
+
+  const manual = await retrySession()
+  expect(await manual.retry(limited)).toBe(0)
+  expirePrimary(manual.state())
+  manual.session.model = flash
+  await manual.succeeded(20)
+  expect(manual.session.model).toEqual(flash)
+  expect(manual.state().primary).toBeUndefined()
+  manual.dispose()
+})
+
+test("a session no user ever wrote to leaves its failed model", async () => {
+  const ctx = await retrySession("cooldown-expiry", true, "implement")
+  await ctx.succeeded(5)
+  expect(ctx.state()).toBeUndefined()
+  ctx.disabled.push(implement[0])
+  await ctx.failed(10, unavailable(implement[0]))
+  expect(ctx.session.model).toEqual(implement[1])
+  expect(ctx.state().role).toBe("implement")
   ctx.dispose()
 })
