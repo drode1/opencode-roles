@@ -65,11 +65,11 @@ def mirror(forgejo, tag, revision, release, assets, attempts=30, pause=10):
     """release - поля релиза GitHub, assets - {имя: содержимое}."""
     # Релиз по отсутствующему тегу создал бы тег в Forgejo, поэтому сначала ждём зеркало.
     for attempt in range(attempts):
+        if attempt % 6 == 0:
+            forgejo.call("/mirror-sync", method="POST")
         found = forgejo.find(f"/tags/{tag}")
         if found and found["commit"]["sha"] == revision:
             break
-        if attempt % 6 == 0:
-            forgejo.call("/mirror-sync", method="POST")
         time.sleep(pause)
     else:
         raise RuntimeError(f"Forgejo не получил тег {tag} на коммите {revision}")
