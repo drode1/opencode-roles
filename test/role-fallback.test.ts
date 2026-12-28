@@ -761,3 +761,71 @@ test("a session no user ever wrote to leaves its failed model", async () => {
   expect(ctx.state().role).toBe("implement")
   ctx.dispose()
 })
+
+// The chain of a Fleet lead: the original model waits for a weekly limit, the next one only for a minute.
+test("a session climbs back to the best spare while its original model is away for days", async () => {
+  const ctx = await retrySession("cooldown-expiry", true, "implement")
+  await ctx.prompt()
+  expect(await ctx.retry({ ...limited, retryAfterMs: 3 * 24 * 60 * 60_000 })).toBe(0)
+  expect(await ctx.retry(limited)).toBe(0)
+  expect(await ctx.retry({ ...limited, retryAfterMs: 60 * 60_000 })).toBe(0)
+  expect(ctx.session.model).toEqual(implement[3])
+  await ctx.succeeded(20)
+  expect(ctx.session.model).toEqual(implement[3])
+
+  // Within the delay nothing moves, even once the second model is free again.
+  ctx.state().cooldowns["opencode-go/deepseek-v4.1-flash"] = Date.now() - 1
+  await ctx.succeeded(30)
+  expect(ctx.session.model).toEqual(implement[3])
+  ctx.state().spareSince = 0
+  await ctx.succeeded(40)
+  expect(ctx.session.model).toEqual(implement[1])
+  expect(ctx.state().primary).toEqual(implement[0])
+
+  ctx.state().cooldowns["opencode/deepseek-v4.1-flash-free"] = Date.now() - 1
+  ctx.state().fallbackAt = 0
+  await ctx.succeeded(50)
+  expect(ctx.session.model).toEqual(implement[0])
+  expect(ctx.state().primary).toBeUndefined()
+  expect(ctx.state().spareSince).toBeUndefined()
+  ctx.dispose()
+})
+
+test("a spare never climbs past the model the user chose", async () => {
+  const ctx = await retrySession("cooldown-expiry", true, "implement", {}, true)
+  await ctx.prompt("continue")
+  ctx.session.model = implement[1]
+  await ctx.prompt("continue", implement[1])
+  expect(await ctx.retry({ ...limited, retryAfterMs: 60 * 60_000 })).toBe(0)
+  expect(ctx.session.model).toEqual(implement[2])
+  ctx.state().spareSince = 0
+  await ctx.succeeded(20)
+  expect(ctx.session.model).toEqual(implement[2])
+  ctx.dispose()
+})
+
+test("a role selected without its first model takes that model once it appears", async () => {
+  const ctx = await retrySession("cooldown-expiry", true, "implement")
+  ctx.session.time.idle = 3
+  ctx.disabled.push(implement[0])
+  setSystemTime(new Date(Date.now() + 60_000))
+  await ctx.rpc("select", { sessionID: "ses_child", role: "implement" })
+  expect(ctx.session.model).toEqual(implement[1])
+  ctx.disabled.length = 0
+  ctx.state().spareSince = 0
+  await ctx.succeeded(20)
+  expect(ctx.session.model).toEqual(implement[0])
+  expect(ctx.state().spareSince).toBeUndefined()
+  setSystemTime()
+  ctx.dispose()
+})
+
+test("a role selected right after the start waits for its first model to load", async () => {
+  const ctx = await retrySession("cooldown-expiry", true, "implement")
+  ctx.session.time.idle = 3
+  ctx.disabled.push(implement[0])
+  setTimeout(() => { ctx.disabled.length = 0 }, 250)
+  await ctx.rpc("select", { sessionID: "ses_child", role: "implement" })
+  expect(ctx.switches).toEqual([implement[0]])
+  ctx.dispose()
+})

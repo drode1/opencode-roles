@@ -38,6 +38,8 @@ interface Selection {
   model?: string
   primary?: Model
   fallbackAt?: number
+  /** Since when the session works on a later model of its chain than the first one. */
+  spareSince?: number
   cooldowns?: Record<string, number>
   oneShot?: OneShot
 }
@@ -223,6 +225,14 @@ function sessionModelReference(model?: string) {
   return parseModel(model.includes("#") ? model : `${model}#`)?.reference
 }
 
+const modelKey = (model: Model) => catalogKey(model.providerID, model.id)
+const chainIndex = (chain: readonly string[], model: Model) =>
+  chain.findIndex((entry) => parseModel(entry)?.key === modelKey(model))
+
+/** Provider plugins of a new location fill the model catalog after this plugin has started. */
+const catalogSettlesMs = 10_000
+const catalogWaitMs = 3_000
+
 async function loadSelector() {
   const bytes = await readFile(new URL("./roles.wasm", import.meta.url))
   const { instance } = await WebAssembly.instantiate(bytes)
@@ -255,6 +265,7 @@ async function loadSelector() {
 export default {
   id: "roles",
   async setup(ctx: Context) {
+    const startedAt = Date.now()
     const configuredRoles = ctx.options.roles ?? {}
     if (!Object.keys(configuredRoles).length) throw new Error("opencode-roles: configure at least one role")
     const revertDelayMs = ctx.options.fallbackRevertDelayMs
@@ -346,10 +357,19 @@ export default {
         if (!chain.includes(requested)) throw new SelectionError("invalid_model", `${requested} is not available for @${role}`)
         chain = [requested]
       }
-      const model = await select(ctx, chain, [mode])
+      let model = await select(ctx, chain, [mode])
+      // Right after the start the catalog may still lack the role's first model: a session would begin on a spare.
+      const deadline = Math.min(Date.now() + catalogWaitMs, startedAt + catalogSettlesMs)
+      while (chainIndex(chain, model ?? { providerID: "", id: "" }) !== 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        model = await select(ctx, chain, [mode])
+      }
       if (!model) throw new SelectionError("no_model", `No available model for @${role}`)
+      if (!idle(await ctx.session.get({ sessionID }))) {
+        throw new SelectionError("session_busy", "Wait for the current turn before changing role")
+      }
       pending.delete(sessionID)
-      await apply(sessionID, model, { role })
+      await apply(sessionID, model, { role, ...(chainIndex(chain, model) > 0 ? { spareSince: Date.now() } : {}) })
       return model
     }
 
@@ -603,7 +623,7 @@ export default {
             const roleAgent = previous?.agent ?? (automaticRole === role ? session.agent : undefined)
             const model = modelRef(current)
             const changed = !previous || previous.role !== role || previous.model !== model
-              || previous.agent !== roleAgent || previous.primary !== undefined || previous.fallbackAt !== undefined || previous.oneShot !== undefined
+              || previous.agent !== roleAgent || previous.primary !== undefined || previous.fallbackAt !== undefined || previous.spareSince !== undefined || previous.oneShot !== undefined
             if (changed) {
               await ctx.storage.set(sessionID, {
                 role,
@@ -629,8 +649,10 @@ export default {
         let bound = await ctx.storage.get(sessionID) as Selection | undefined
         if (bound?.role === "off") return true
         const fallback = roleSettings.fallbackEnabled()
-        let revert = !retry && fallback && roleSettings.fallbackRevert() !== "never" ? bound?.primary : undefined
-        if (!agentRoles.size && !failure && !revert) return true
+        const returns = !retry && fallback && roleSettings.fallbackRevert() !== "never"
+        let revert = returns ? bound?.primary : undefined
+        let climbs = returns && bound?.spareSince !== undefined
+        if (!agentRoles.size && !failure && !revert && !climbs) return true
 
         const session = await ctx.session.get({ sessionID })
         if (!retry && !idle(session)) return false
@@ -649,6 +671,7 @@ export default {
           await ctx.storage.set(sessionID, synced)
           bound = synced
           revert = undefined
+          climbs = false
           await roleRpc.events.emit("selectionChanged", { sessionID })
         }
         async function unchanged() {
@@ -679,8 +702,13 @@ export default {
             }
           }
           if (!retry && !failedTurn) {
-            const next = await select(ctx, roleSettings.configuredChain(automaticRole)!, ["first"])
-            if (next && await unchanged()) await apply(sessionID, next, { role: automaticRole, agent })
+            const chain = roleSettings.configuredChain(automaticRole)!
+            const next = await select(ctx, chain, ["first"])
+            if (next && await unchanged()) {
+              await apply(sessionID, next, {
+                role: automaticRole, agent, ...(chainIndex(chain, next) > 0 ? { spareSince: Date.now() } : {}),
+              })
+            }
             return true
           }
         }
@@ -691,7 +719,7 @@ export default {
           }
           return true
         }
-        if (!fallback || (!failure && !revert) || (bound && bound.model !== currentModel)) return true
+        if (!fallback || (!failure && !revert && !climbs) || (bound && bound.model !== currentModel)) return true
         if (failedTurn && !retry && session.outcome !== "failed") return false
         // Check the failed attempt before considering a return to the primary.
         if (failure && session.model && (session.model.providerID !== failure.model.providerID || session.model.id !== failure.model.id
@@ -707,6 +735,7 @@ export default {
         }
         let primary = bound?.primary
         let fallbackAt = bound?.fallbackAt
+        let spareSince = bound?.spareSince
         let next: Model | undefined
         async function recovered() {
           if (!revert || cooldowns[`${revert.providerID}/${revert.id}`]) return
@@ -719,7 +748,24 @@ export default {
         }
         if (now >= (fallbackAt ?? 0) + roleSettings.fallbackRevertDelayMs()) {
           next = await recovered()
-          if (next) primary = undefined
+          if (next) {
+            primary = undefined
+            spareSince = undefined
+          }
+        }
+        // The original model can be away for days while a better spare than the current one is back within a minute.
+        if (!next && !attempt && climbs && session.model && now >= spareSince! + roleSettings.fallbackRevertDelayMs()) {
+          const chain = roleSettings.configuredChain(role)
+          // A list changed in the settings panel is an explicit choice of models; the configured chain does not apply.
+          if (chain && roleSettings.available(role) === chain) {
+            // Only the way back to the original model leads past it.
+            const spares = primary ? chain.slice(chainIndex(chain, primary) + 1) : chain
+            const better = await select(ctx, spares, ["first", ...Object.keys(cooldowns)])
+            if (better && chainIndex(chain, better) < chainIndex(chain, session.model)) {
+              next = better
+              spareSince = primary || chainIndex(chain, better) > 0 ? now : undefined
+            }
+          }
         }
         if (!next && attempt) {
           const failed = attempt.model
@@ -730,6 +776,7 @@ export default {
             bound ? (inChain ? "next" : "first") : "next-default", modelRef(failed), attempt.error, ...Object.keys(cooldowns),
           ])
           if (next) {
+            spareSince = attempt.failedAt
             if (!primary) {
               primary = failed
               fallbackAt = attempt.failedAt
@@ -737,11 +784,13 @@ export default {
           } else if ((next = await recovered())) {
             // With no backup left, the delay must not keep the session on a failing model.
             primary = undefined
+            spareSince = undefined
           } else if (attempt.error === "provider.no-route"
             && (next = await select(ctx, chain, ["first", modelRef(failed), ...Object.keys(cooldowns)]))) {
             // An unavailable model answers nothing at all: any model of the chain that is not cooling down is better.
             primary ??= failed
             fallbackAt ??= attempt.failedAt
+            spareSince = attempt.failedAt
           } else {
             // Keep the final cooldown across a later return to the primary, without binding a new role.
             if (bound && cooldowns[`${failed.providerID}/${failed.id}`] > now && await unchanged()) {
@@ -753,7 +802,8 @@ export default {
         if (!next) return true
         if (await unchanged()) {
           await apply(sessionID, next, {
-            role, ...(roleAgent ? { agent: roleAgent } : {}), ...(primary ? { primary, fallbackAt } : {}), cooldowns,
+            role, ...(roleAgent ? { agent: roleAgent } : {}), ...(primary ? { primary, fallbackAt } : {}),
+            ...(spareSince !== undefined ? { spareSince } : {}), cooldowns,
           }, true)
           if (retry) retry.decision = { retry: true, delay: 0 }
         }
@@ -825,7 +875,7 @@ export default {
           // the backup for good. The end of a turn is the one moment to return it to its primary model.
           if (event.type === "session.execution.succeeded") {
             const bound = await ctx.storage.get(sessionID) as Selection | undefined
-            if (bound?.primary) await locked(sessionID, () => fallbackLocked(sessionID, undefined, false))
+            if (bound?.primary || bound?.spareSince !== undefined) await locked(sessionID, () => fallbackLocked(sessionID, undefined, false))
             continue
           }
           if (event.type === "session.execution.failed" && error) {
