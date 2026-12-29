@@ -34,7 +34,7 @@ function fixture(locale) {
    SetText:(s)=>{v=s;change()},Text:()=>v,Focus:()=>focus()}
  }}
  const ui={}
- for(const type of ["row","col","button","dragItem","dropZone","field","select"]) ui[type]=(props,children=[])=>({...props,type,children})
+ for(const type of ["row","col","button","iconButton","dragItem","dropZone","field","select"]) ui[type]=(props,children=[])=>({...props,type,children})
  ui.text=(text,p)=>({...p,text})
  const render=createRoleEditor(ctx,ui,()=>{})
  const flatten=(item)=>item?[item,...(item.children||[]).flatMap(flatten)]:[]

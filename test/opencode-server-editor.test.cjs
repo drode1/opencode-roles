@@ -11,6 +11,7 @@ for(const locale of ["ru","en"]){
   const grip=drops[0].children[0].children[0]
   assert.equal(grip.type,"dragItem")
   assert.equal(grip.children[0].text,"=")
+  assert.ok(nodes().some(n=>n.type==="iconButton" && n.icon==="chevron-down" && n.label.endsWith(" dropdown")))
   drops[2].onDrop({group:"another",data:"0",placement:"after"})
   assert.equal(nodes().find(n=>n.menuTrigger).text,"low")
   drops[2].onDrop({group:grip.group,data:grip.data,placement:"after"})

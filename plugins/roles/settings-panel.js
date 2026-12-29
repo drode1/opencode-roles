@@ -110,9 +110,9 @@ function createRoleEditor(ctx,ui,redraw) {
       entries.unshift({name,models:[]})
       newName.SetText("")
     }
-    /** @param {Entry} entry */
-    function card(entry) {
-      const name=entry.name, index=entries.indexOf(entry)
+    /** @param {Entry} entry @param {number} index */
+    function card(entry,index) {
+      const name=entry.name
       const bindings=current?.agentRoles || {}
       const agents=Object.keys(bindings).filter(agent=>bindings[agent]===name)
       if (!agentFields.has(entry)) agentFields.set(entry,ctx.CreateEditor(""))
@@ -166,9 +166,9 @@ function createRoleEditor(ctx,ui,redraw) {
               if (busy) return
               renameField.SetText(name);renaming=entry;redraw()
             })},[ui.text(name,{role:"heading",weight:"semibold",size:15,grow:1,wrap:true})]),
-          ...[-1,1].map(delta=>button(delta<0?"↑":"↓",()=>{
-            entries.splice(index+delta,0,...entries.splice(index,1))
-          },{disabled:index+delta<0 || index+delta>=entries.length,variant:"ghost"})),
+          ui.dragItem({data:String(index),group:roleOrderGroup,label:name,disabled:busy},[
+            ui.text("=",{cursor:"grab",size:17,px:5,help:tr("editor.move")}),
+          ]),
           button("×",()=>{
             if (agents.length || entries.some(e=>e.source===name)) return fail("editor.inUse")
             entries.splice(entries.indexOf(entry),1); searches.delete(name)
@@ -184,6 +184,19 @@ function createRoleEditor(ctx,ui,redraw) {
           const choices=Array.from(new Set(["",...(variants?.length?variants:["low","medium","high","xhigh","max","persistent"]),effort]))
           const anchorKey="effort:"+JSON.stringify([name,value])
           const label="Effort · "+base
+          async function chooseEffort() {
+            if (busy) return
+            const selected=await ctx.GetService("Menu").OpenAsync({
+              anchorKey,label,side:"bottom",align:"start",minWidth:116,
+              items:choices.map(v=>({id:"effort:"+v,title:v || "Effort",checked:v===effort})),
+            })
+            const choice=choices.find(v=>"effort:"+v===selected)
+            if (choice===undefined || busy || draft!==current || !entries.includes(entry)
+                || entry.models!==values || values[i]!==value) return
+            const next=base+(choice?":"+choice:"")
+            if (values.some((v,j)=>v===next && i!==j)) return fail("editor.model")
+            values[i]=next; redraw()
+          }
           return ui.dropZone({key:group+name+i,group,onDrop:view.Handler(event=>{
             const [sourceName,fromText]=String(event.data).split(":")
             const source=entries.find(item=>item.name===sourceName),from=Number(fromText)
@@ -200,20 +213,12 @@ function createRoleEditor(ctx,ui,redraw) {
               ui.text("=",{cursor:"grab",size:17,px:5,help:tr("editor.move")}),
             ]),
             ui.text(base,{grow:1,minW:0,shrink:true,wrap:true,size:12}),
-            ui.button({key:anchorKey,label,w:132,text:effort || "Effort",icon:"chevron-down",size:"small",
-              menuTrigger:true,disabled:busy,onPress:view.Handler(async()=>{
-                if (busy) return
-                const selected=await ctx.GetService("Menu").OpenAsync({
-                  anchorKey,label,side:"bottom",align:"start",minWidth:116,
-                  items:choices.map(v=>({id:"effort:"+v,title:v || "Effort",checked:v===effort})),
-                })
-                const choice=choices.find(v=>"effort:"+v===selected)
-                if (choice===undefined || busy || draft!==current || !entries.includes(entry)
-                    || entry.models!==values || values[i]!==value) return
-                const next=base+(choice?":"+choice:"")
-                if (values.some((v,j)=>v===next && i!==j)) return fail("editor.model")
-                values[i]=next; redraw()
-              })}),
+            ui.row({w:132,gap:0,align:"center"},[
+              ui.button({key:anchorKey,label,w:104,grow:1,minW:0,text:effort || "Effort",size:"small",
+                menuTrigger:true,disabled:busy,onPress:view.Handler(chooseEffort)}),
+              ui.iconButton({key:anchorKey+":chevron",label:label+" dropdown",icon:"chevron-down",w:28,size:"small",
+                menuTrigger:true,disabled:busy,onPress:view.Handler(chooseEffort)}),
+            ]),
             button("×",()=>values.splice(i,1),{label:tr("editor.removeItem"),variant:"ghost"}),
           ])])
         }),
@@ -279,7 +284,7 @@ function createRoleEditor(ctx,ui,redraw) {
           const from=Number(event.data)
           if (busy || event.group!==roleOrderGroup || !Number.isInteger(from) || from<0 || from>=entries.length || from===index) return
           const [moved]=entries.splice(from,1); const after=event.placement==="after" || (event.placement==="inside" && from<index); entries.splice(index-Number(from<index)+Number(after),0,moved); redraw()
-        })},[ui.dragItem({data:String(index),group:roleOrderGroup,label:entry.name,disabled:busy},[card(entry)])]))),
+        })},[card(entry,index)]))),
       ]),
     ])
   }
