@@ -61,7 +61,7 @@ jobs:
     outputs:
       revision: ${{ steps.revision.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || github.sha }}
           persist-credentials: false
@@ -71,7 +71,7 @@ jobs:
           if [ -n "$TAG" ]; then
             test "v$(node -p 'require("./package.json").version')" = "$TAG"
           fi
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - uses: oven-sh/setup-bun@v2
@@ -83,7 +83,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y shfmt
       - name: Get tests for source-free release tags
         if: env.TAG != '' && (github.event.repository.name == 'opencode-claude-code' || github.event.repository.name == 'opencode-guards' || github.event.repository.name == 'opencode-hindsight')
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: main
           path: .release-tests
@@ -166,7 +166,7 @@ jobs:
             name=$(basename "$(dirname "$manifest")")
             (cd plugins && zip -qr "$out/${name}-rune-plugin-${TAG}.zip" "$name")
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: env.TAG != ''
         with:
           name: packages
@@ -246,7 +246,7 @@ jobs:
       group: release-${{ needs.select.outputs.tag }}
       cancel-in-progress: false
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: packages
           path: out
