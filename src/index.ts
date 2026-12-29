@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises"
-import { setupCodexAccounts, type CodexRoutingContext } from "./codex-accounts.js"
+import { agentRoleDirectories, loadAgentRoleAliases } from "./agent-roles.js"
 import { longerDelay } from "./quota-reset.js"
 import { RoleSettings, RoleSettingsError, catalogKey, isRevertDelay, parseModel } from "./role-settings.js"
 import { createRoleSettingsRpc } from "./rpc.js"
@@ -105,17 +105,21 @@ type SessionHook = {
   (name: "retry", callback: (event: RetryEvent) => void | Promise<void>): Promise<unknown>
 }
 
-type Context = CodexRoutingContext & {
+type Context = {
   options: {
     roles?: Record<string, readonly string[]>
     agentRoles?: Record<string, string>
     fallback?: boolean
     fallbackRevertPolicy?: "cooldown-expiry" | "never"
     fallbackRevertDelayMs?: number
-    codexAccountOrder?: readonly string[]
   }
   location: { directory: string }
-  agent: { get(input: { agentID: string }): Promise<{ data: { model?: Model } }> }
+  agent: {
+    get(input: { agentID: string }): Promise<{ data: { model?: Model } }>
+    transform?: (callback: (editor: {
+      get(agentID: string): { model?: Model } | undefined
+    }) => void) => Promise<unknown>
+  }
   model: { list(): Promise<{ data: readonly CatalogModel[] }> }
   event: { subscribe(options: { types: typeof eventTypes; signal: AbortSignal }): AsyncIterable<SessionEvent> }
   rpc: {
@@ -289,17 +293,33 @@ export default {
       revert: ctx.options.fallbackRevertPolicy === "never" ? "never" : "cooldown-expiry",
       revertDelayMs,
     })
-    const agentRoles = new Map(Object.entries(ctx.options.agentRoles ?? {}))
+    const discoveredAgentRoles = await loadAgentRoleAliases(
+      agentRoleDirectories(ctx.location.directory),
+      new Set(Object.keys(configuredRoles)),
+    )
+    const agentRoles = new Map(Object.entries({ ...discoveredAgentRoles, ...ctx.options.agentRoles }))
     for (const [agent, role] of agentRoles) {
       if (!roleSettings.has(role)) throw new Error(`opencode-roles: unknown role @${role} for agent ${agent}`)
     }
     const select = await loadSelector()
+    if (ctx.agent.transform) {
+      const initialModels = new Map<string, Model>()
+      for (const [agent, role] of agentRoles) {
+        const chain = roleSettings.configuredChain(role)
+        const model = chain && await select(ctx, chain, ["first"])
+        if (model) initialModels.set(agent, model)
+      }
+      await ctx.agent.transform((editor) => {
+        for (const [agent, model] of initialModels) {
+          const configured = editor.get(agent)
+          if (configured) configured.model = model
+        }
+      })
+    }
     const active = new Map<string, { model: Model; created: number }>()
     const pending = new Map<string, Failed>()
     const locks = new Map<string, Promise<unknown>>()
     const controller = new AbortController()
-    const accountOrder = ctx.options.codexAccountOrder
-    const forgetAccount = accountOrder?.length ? await setupCodexAccounts(ctx, accountOrder) : undefined
 
     function locked<T>(sessionID: string, task: () => Promise<T>): Promise<T> {
       const previous = locks.get(sessionID) ?? Promise.resolve()
@@ -782,7 +802,7 @@ export default {
             // An explicitly chosen model wins over the model configured in the agent's frontmatter,
             // but keeps the role fallback instead of disabling it.
             const configured = (await ctx.agent.get({ agentID: agent })).data.model
-            if (!configured || modelRef(configured) !== currentModel) {
+            if (configured && modelRef(configured) !== currentModel) {
               const synced: Selection = { role: automaticRole, agent, ...chosen(automaticRole, currentModel), model: currentModel }
               await ctx.storage.set(sessionID, synced)
               bound = synced
@@ -916,8 +936,6 @@ export default {
     }
 
     await ctx.session.hook("retry", async (event: RetryEvent) => {
-      // Account routing may already have selected another credential for this model.
-      if (forgetAccount && event.model.providerID === "openai" && event.decision.retry && event.decision.delay === 0) return
       const error = fallbackError(event.error, true)
       if (!error) return
       // Account rotation goes before a model change, whichever plugin's retry hook runs first.
@@ -950,7 +968,6 @@ export default {
           if (event.type === "session.execution.failed" && step && (
             event.created < step.created || (model && modelRef(model) !== modelRef(step.model))
           )) continue
-          forgetAccount?.(sessionID)
           active.delete(sessionID)
           pending.delete(sessionID)
           if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed"

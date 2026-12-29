@@ -1,219 +1,92 @@
 // @bun
 // src/index.ts
-import { readFile } from "fs/promises";
+import { readFile as readFile2 } from "fs/promises";
 
-// src/codex-accounts.ts
-var quotaErrors = new Set(["provider.quota", "provider.chatgpt-limit", "provider.chatgpt-workspace-limit"]);
-var quotaCodes = new Set(["usage_limit_reached", "rate_limit_exceeded", "insufficient_quota"]);
-var headers = ["authorization", "chatgpt-account-id"];
-function codexEndpoint(value, protocol) {
-  try {
-    const url = new URL(value);
-    return url.origin === `${protocol}//chatgpt.com` && !url.username && !url.password && url.pathname === "/backend-api/codex/responses";
-  } catch {
-    return false;
-  }
-}
-function primary(event) {
-  return event.kind === "primary" && event.model.providerID === "openai";
-}
-function accountID(value) {
-  let id = value.metadata?.accountId ?? value.metadata?.accountID;
-  try {
-    const claims = JSON.parse(Buffer.from(value.access?.split(".")[1] ?? "", "base64url").toString());
-    id = claims["https://api.openai.com/auth"]?.chatgpt_account_id ?? id;
-  } catch {}
-  return typeof id === "string" && /^[a-zA-Z0-9_-]+$/.test(id) ? id : undefined;
-}
-function sameModel(a, b) {
-  return a.providerID === b.providerID && a.id === b.id && (a.variant ?? "default") === (b.variant ?? "default");
-}
-function blockKey(account, model) {
-  return `${account}:${model.id.endsWith("-spark") ? "spark" : "chat"}`;
-}
-function unsupportedAccountModelMessage(message, model) {
-  return typeof message === "string" && message.trim().replace(/\.$/, "") === `The '${model.id}' model is not supported when using Codex with a ChatGPT account`;
-}
-function unsupportedAccountModel(error, model) {
-  return error?.code === "model_not_found" && unsupportedAccountModelMessage(error.message, model);
-}
-function websocketFailure(frame, model) {
-  try {
-    const event = JSON.parse(frame);
-    if (event.type !== "error" && event.type !== "response.failed")
-      return;
-    const error = event.error ?? event.response?.error;
-    if (event.status === 429 || event.status_code === 429 || quotaCodes.has(error?.code) || quotaCodes.has(error?.type))
-      return "quota";
-    if (unsupportedAccountModel(error, model))
-      return "model";
-  } catch {}
-}
-async function setupCodexAccounts(ctx, order) {
-  const priority = [...new Set(order.map((label) => label.trim().toLowerCase()).filter(Boolean))];
-  const blocks = new Map;
-  const routes = new Map;
-  const httpAttempts = new WeakMap;
-  const options = { providerID: "openai" };
-  async function choose(model, tried, start = 0) {
-    const now = Date.now();
-    for (const [key, until] of blocks)
-      if (until <= now)
-        blocks.delete(key);
-    const integration = await ctx.integration.get({ integrationID: "openai" }).catch(() => {
-      return;
-    });
-    const accounts = integration?.data.connections.filter((entry) => entry.type === "credential" && entry.method === "oauth" && entry.status?.status !== "needs_auth") ?? [];
-    for (let position = start;position < priority.length; position++) {
-      const label = priority[position];
-      const exact = accounts.filter((entry) => entry.label.trim().toLowerCase() === label);
-      const matches = exact.length ? exact : accounts.filter((entry) => entry.label.trim().toLowerCase().startsWith(`${label}@`));
-      if (matches.length !== 1)
-        continue;
-      const account = matches[0];
-      if (tried.has(account.id))
-        continue;
-      const key = blockKey(account.id, model);
-      if (blocks.has(key))
-        continue;
-      const credential = await ctx.integration.connection.resolve(account).catch(() => {
-        return;
-      });
-      if (credential?.type !== "oauth" || !credential.access || !credential.expires || credential.expires <= Date.now() || credential.methodID !== "chatgpt-browser" && credential.methodID !== "chatgpt-headless")
-        continue;
-      const id = accountID(credential);
-      if (id && !blocks.has(key))
-        return { connection: account.id, authorization: `Bearer ${credential.access}`, account: id, position, expires: credential.expires };
-    }
-  }
-  async function assign(event, transport, apply) {
-    const previous = routes.get(event.sessionID);
-    const continuation = previous?.next && sameModel(previous.model, event.model) ? previous : undefined;
-    const route = {
-      model: { ...event.model },
-      tried: continuation?.tried ?? new Set,
-      overlapping: !!previous?.overlapping || !!previous && !continuation
-    };
-    routes.set(event.sessionID, route);
-    let chosen = continuation?.next ?? await choose(route.model, route.tried);
-    while (chosen) {
-      const now = Date.now();
-      const blockedUntil = blocks.get(blockKey(chosen.connection, route.model)) ?? 0;
-      if (chosen.expires > now && blockedUntil <= now)
-        break;
-      chosen = await choose(route.model, route.tried, chosen.position + 1);
-    }
-    if (routes.get(event.sessionID) !== route)
-      return;
-    if (!chosen) {
-      routes.delete(event.sessionID);
-      if (continuation)
-        throw new Error(`No eligible configured Codex accounts remain for ${route.model.id}`);
-      return;
-    }
-    route.tried.add(chosen.connection);
-    const attempt = { id: chosen.connection, position: chosen.position, transport };
-    route.attempt = attempt;
-    apply(chosen, attempt);
-  }
-  function currentAttempt(event, transport) {
-    const route = routes.get(event.sessionID);
-    if (route?.attempt?.transport === transport && sameModel(route.model, event.model))
-      return route.attempt;
-  }
-  await ctx.session.hook("http.request", async (event) => {
-    if (!primary(event))
-      return;
-    if (!codexEndpoint(event.request.url, "https:")) {
-      routes.delete(event.sessionID);
-      return;
-    }
-    await assign(event, "http", (chosen, attempt) => {
-      event.request.headers.set(headers[0], chosen.authorization);
-      event.request.headers.set(headers[1], chosen.account);
-      httpAttempts.set(event.request, attempt);
-    });
-  }, options);
-  await ctx.session.hook("http.response", async (event) => {
-    if (!primary(event) || !codexEndpoint(event.request.url, "https:"))
-      return;
-    const attempt = httpAttempts.get(event.request);
-    httpAttempts.delete(event.request);
-    if (!attempt || attempt !== currentAttempt(event, "http"))
-      return;
-    const { status } = event.response;
-    if (status === 429) {
-      attempt.failure = "quota";
-      return;
-    }
-    if (status < 400) {
-      if (!routes.get(event.sessionID)?.overlapping)
-        routes.delete(event.sessionID);
-      return;
-    }
-    if (status >= 500)
-      return;
+// src/agent-roles.ts
+import { readdir, readFile } from "fs/promises";
+import { homedir } from "os";
+import { join } from "path";
+function scalar(value) {
+  const trimmed = value.trim();
+  if (!trimmed)
+    return;
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
     try {
-      const body = await event.response.clone().json();
-      if (attempt === currentAttempt(event, "http") && attempt.failure !== "quota" && unsupportedAccountModel(body?.error ?? body, event.model))
-        attempt.failure = "model";
-    } catch {}
-  }, options);
-  await ctx.session.hook("experimental.ws.handshake", async (event) => {
-    if (!primary(event))
-      return;
-    if (!codexEndpoint(event.url, "wss:")) {
-      routes.delete(event.sessionID);
+      const parsed = JSON.parse(trimmed);
+      return typeof parsed === "string" ? parsed : undefined;
+    } catch {
       return;
     }
-    await assign(event, "ws", (chosen) => {
-      for (const name of Object.keys(event.headers)) {
-        if (headers.some((header) => header === name.toLowerCase()))
-          delete event.headers[name];
-      }
-      event.headers[headers[0]] = chosen.authorization;
-      event.headers[headers[1]] = chosen.account;
-    });
-  }, options);
-  await ctx.session.hook("experimental.ws.receive", (event) => {
-    if (!primary(event))
-      return;
-    const attempt = currentAttempt(event, "ws");
-    if (!attempt || attempt.failure === "quota")
-      return;
-    const failure = websocketFailure(event.frame, event.model);
-    if (failure)
-      attempt.failure = failure;
-  }, options);
-  await ctx.session.hook("retry", async (event) => {
-    const route = routes.get(event.sessionID);
-    const attempt = route?.attempt;
-    if (!route || !attempt?.failure || !sameModel(route.model, event.model))
-      return;
-    if (attempt.failure === "model" && (route.overlapping || !unsupportedAccountModelMessage(event.error.message, event.model)))
-      return;
-    if (attempt.failure === "quota") {
-      const quota = quotaErrors.has(event.error.type);
-      if (!quota && event.error.type !== "provider.rate-limit" && event.error.status !== 429)
-        return;
-      const after = event.error.retryAfterMs;
-      const duration = after && Number.isFinite(after) && after > 0 ? after : quota ? 30 * 60000 : 30000;
-      const key = blockKey(attempt.id, event.model);
-      blocks.set(key, Math.max(blocks.get(key) ?? 0, Date.now() + duration));
-    }
-    route.attempt = undefined;
-    const next = await choose(route.model, route.tried, attempt.position + 1);
-    if (routes.get(event.sessionID) !== route)
-      return;
-    if (next)
-      route.next = next;
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'"))
+    return trimmed.slice(1, -1).replace(/''/g, "'");
+  return trimmed.replace(/\s+#.*$/, "").trim();
+}
+function roleName(value) {
+  if (!value)
+    return;
+  const role = value.trim().replace(/^@/, "");
+  return role && !/[\s/]/.test(role) ? role : undefined;
+}
+function parseAgentRoleFrontmatter(content) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)(?:\r?\n|$)/.exec(content);
+  if (!match)
+    return;
+  let name;
+  let explicitRole;
+  let model;
+  for (const line of match[1].split(/\r?\n/)) {
+    const field = /^(name|role|model)\s*:\s*(.*?)\s*$/.exec(line);
+    if (!field)
+      continue;
+    const value = scalar(field[2]);
+    if (field[1] === "name")
+      name = value;
+    else if (field[1] === "role")
+      explicitRole = value;
     else
-      routes.delete(event.sessionID);
-    event.decision = next ? { retry: true, delay: 0 } : { retry: false };
-  }, options);
-  return (sessionID) => {
-    routes.delete(sessionID);
-  };
+      model = value;
+  }
+  const role = roleName(explicitRole) ?? (model?.startsWith("@") ? roleName(model) : undefined);
+  return name && role ? { name, role } : undefined;
+}
+function agentRoleDirectories(projectDirectory, homeDirectory = homedir()) {
+  const configDirectory = process.env.XDG_CONFIG_HOME || join(homeDirectory, ".config");
+  return [
+    join(configDirectory, "opencode", "agents"),
+    join(configDirectory, ".agents"),
+    join(configDirectory, ".agents", "agents"),
+    join(homeDirectory, ".agents"),
+    join(homeDirectory, ".agents", "agents"),
+    join(projectDirectory, ".agents"),
+    join(projectDirectory, ".agents", "agents"),
+    join(projectDirectory, ".opencode", "agents")
+  ].filter((directory, index, all) => all.indexOf(directory) === index);
+}
+async function markdownFiles(directory) {
+  try {
+    const entries = await readdir(directory, { withFileTypes: true });
+    return entries.filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".md")).map((entry) => entry.name).sort();
+  } catch {
+    return [];
+  }
+}
+async function loadAgentRoleAliases(directories, roles) {
+  const aliases = Object.create(null);
+  for (const directory of directories) {
+    for (const file of await markdownFiles(directory)) {
+      let alias;
+      try {
+        alias = parseAgentRoleFrontmatter(await readFile(join(directory, file), "utf8"));
+      } catch {
+        continue;
+      }
+      if (!alias || roles && !roles.has(alias.role))
+        continue;
+      aliases[alias.name] = alias.role;
+    }
+  }
+  return aliases;
 }
 
 // src/quota-reset.ts
@@ -819,7 +692,7 @@ var recentMs = 7 * 24 * 60 * 60000;
 var chainText = (chain) => chain.join(`
 `);
 async function loadSelector() {
-  const bytes = await readFile(new URL("./roles.wasm", import.meta.url));
+  const bytes = await readFile2(new URL("./roles.wasm", import.meta.url));
   const { instance } = await WebAssembly.instantiate(bytes);
   const engine = instance.exports;
   const encoder = new TextEncoder;
@@ -864,18 +737,33 @@ var src_default = {
       revert: ctx.options.fallbackRevertPolicy === "never" ? "never" : "cooldown-expiry",
       revertDelayMs
     });
-    const agentRoles = new Map(Object.entries(ctx.options.agentRoles ?? {}));
+    const discoveredAgentRoles = await loadAgentRoleAliases(agentRoleDirectories(ctx.location.directory), new Set(Object.keys(configuredRoles)));
+    const agentRoles = new Map(Object.entries({ ...discoveredAgentRoles, ...ctx.options.agentRoles }));
     for (const [agent, role] of agentRoles) {
       if (!roleSettings.has(role))
         throw new Error(`opencode-roles: unknown role @${role} for agent ${agent}`);
     }
     const select = await loadSelector();
+    if (ctx.agent.transform) {
+      const initialModels = new Map;
+      for (const [agent, role] of agentRoles) {
+        const chain = roleSettings.configuredChain(role);
+        const model = chain && await select(ctx, chain, ["first"]);
+        if (model)
+          initialModels.set(agent, model);
+      }
+      await ctx.agent.transform((editor) => {
+        for (const [agent, model] of initialModels) {
+          const configured = editor.get(agent);
+          if (configured)
+            configured.model = model;
+        }
+      });
+    }
     const active = new Map;
     const pending = new Map;
     const locks = new Map;
     const controller = new AbortController;
-    const accountOrder = ctx.options.codexAccountOrder;
-    const forgetAccount = accountOrder?.length ? await setupCodexAccounts(ctx, accountOrder) : undefined;
     function locked(sessionID, task) {
       const previous = locks.get(sessionID) ?? Promise.resolve();
       const next = previous.catch(() => {}).then(task);
@@ -1338,7 +1226,7 @@ var src_default = {
         if (agent && automaticRole && (!bound || agentChanged)) {
           if (currentModel !== undefined && currentModel !== bound?.model) {
             const configured = (await ctx.agent.get({ agentID: agent })).data.model;
-            if (!configured || modelRef(configured) !== currentModel) {
+            if (configured && modelRef(configured) !== currentModel) {
               const synced = { role: automaticRole, agent, ...chosen(automaticRole, currentModel), model: currentModel };
               await ctx.storage.set(sessionID, synced);
               bound = synced;
@@ -1475,8 +1363,6 @@ var src_default = {
       return session.model && namesModel(error.message, session.model) ? session.model : undefined;
     }
     await ctx.session.hook("retry", async (event) => {
-      if (forgetAccount && event.model.providerID === "openai" && event.decision.retry && event.decision.delay === 0)
-        return;
       const error = fallbackError(event.error, true);
       if (!error)
         return;
@@ -1509,7 +1395,6 @@ var src_default = {
           }
           if (event.type === "session.execution.failed" && step && (event.created < step.created || model && modelRef(model) !== modelRef(step.model)))
             continue;
-          forgetAccount?.(sessionID);
           active.delete(sessionID);
           pending.delete(sessionID);
           if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed" || event.type === "session.execution.interrupted") {

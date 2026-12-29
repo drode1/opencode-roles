@@ -447,53 +447,6 @@ test("a failed event does not stop one-shot restore, fallback or later events", 
   ctx.dispose()
 })
 
-test("a failed event does not stop the Codex account route reset", async () => {
-  const sessionID = "ses_codex"
-  const model = { providerID: "openai", id: "gpt" }
-  const events = channel<unknown>()
-  const hooks = new Map<string, (event: unknown) => Promise<void>>()
-  const dispose = await plugin.setup({
-    options: { roles: { default: ["openai/gpt"] }, codexAccountOrder: ["first", "second"] },
-    location: { directory: "/work" },
-    agent: { get: async () => ({ data: {} }) },
-    model: { list: async () => ({ data: [] }) },
-    integration: {
-      get: async () => ({ data: { connections: ["first", "second"].map(id => (
-        { id, label: id, type: "credential", method: "oauth" }
-      )) } }),
-      connection: { resolve: async ({ id }: { id: string }) => ({
-        type: "oauth", methodID: "chatgpt-browser", access: "test", expires: Date.now() + 60000, metadata: { accountId: id },
-      }) },
-    },
-    event: { subscribe: () => events },
-    rpc: { register: async () => ({ events: { emit: async () => {} } }) },
-    storage: {
-      scan: async () => ({ entries: [] }),
-      get: async (key: string) => {
-        if (key === "ses_other") throw new Error("storage unavailable")
-      },
-      set: async () => {},
-      remove: async () => {},
-    },
-    session: {
-      get: async () => ({ time: {} }),
-      switchModel: async () => {},
-      hook: async (name: string, fn: (event: unknown) => Promise<void>) => { if (!hooks.has(name)) hooks.set(name, fn) },
-    },
-    command: { transform: async () => {} },
-  })
-  const request = new Request("https://chatgpt.com/backend-api/codex/responses")
-  await hooks.get("http.request")!({ sessionID, model, kind: "primary", request })
-  await hooks.get("http.response")!({ sessionID, model, kind: "primary", request, response: new Response("", { status: 429 }) })
-  events.push({ type: "session.execution.succeeded", created: 1, data: { sessionID: "ses_other" } })
-  events.push({ type: "session.execution.interrupted", created: 2, data: { sessionID } })
-  await new Promise(resolve => setImmediate(resolve))
-  const event = { sessionID, model, error: { type: "provider.rate-limit" }, decision: { retry: true, delay: 1000 } }
-  await hooks.get("retry")!(event)
-  expect(event.decision.delay).toBe(1000)
-  dispose()
-})
-
 const start = Date.parse("2026-01-01T00:00:00Z")
 
 async function returnsAt(ms: number, error: unknown = limited, extra: Record<string, unknown> = {}) {

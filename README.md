@@ -15,11 +15,38 @@ A server-side roles plugin for OpenCode, used by Rune. It can:
 
 - pick a role with `/role <name>`;
 - apply `agentRoles` to named agents automatically;
+- derive agent role bindings from Markdown frontmatter (`model: "@role"` or `role: "@role"`) in `.agents/` and OpenCode agent directories, with explicit `agentRoles` taking priority;
 - run one message on a role for a single turn: `@fixer fix the test`;
 - restore the previous model after the answer;
 - walk a fallback chain when a provider fails.
 
 A chain item is written as `provider/model:effort`. A provider model whose id itself starts with `@` (for example the OMP role `omp/@slow` from `opencode-omp-acp`) is allowed too, also with effort: `omp/@slow:high`. Ids like `provider/model@tag` without `#` are still rejected.
+
+### Markdown agent role aliases
+
+Roles reads top-level Markdown agent files from these locations:
+
+- project `.agents/`, `.agents/agents/`, and `.opencode/agents/`;
+- global `$XDG_CONFIG_HOME/.agents/`, `$XDG_CONFIG_HOME/.agents/agents/`, and `$XDG_CONFIG_HOME/opencode/agents/` (with `~/.config` as the default for `XDG_CONFIG_HOME`);
+- `~/.agents/` and `~/.agents/agents/`.
+
+An agent can bind itself to a configured role with either frontmatter form:
+
+```md
+---
+name: reviewer
+model: "@review"
+---
+```
+
+```md
+---
+name: fixer
+role: "@implement"
+---
+```
+
+Project files override global files with the same agent name. An explicit `agentRoles` entry overrides a Markdown alias. When the primary model of the resolved role is unavailable, Roles selects the next available model from that role's chain.
 
 Replace the old `opencode-roles-server` entry in `opencode.json`, keep its `options` and update the helper from the same tag.
 
@@ -69,6 +96,12 @@ An edited chain reaches the sessions that already use the role, and never in the
 An explicit model selection in a parent session keeps the chosen model while it works and does not disable fallback. On a limit Roles switches to the next available model of the role, or to the first available model of the role when the chosen model is not in its chain. `/role off` still disables fallback, `/role <name>` binds a role and `@role task` works for one turn. Child sessions keep their `agentRoles` behavior.
 
 With fallback enabled, Roles handles HTTP 429 and quota errors before OpenCode retries the request. In both parent and child sessions, Roles switches to the next available model in the role and requests an immediate retry. If no replacement is available, OpenCode keeps its original retry decision. When `opencode-subscription-fallback` is installed, it gets to switch accounts first; Roles changes the model only if no other account is available. For a bound role, Roles remembers the last model’s cooldown even when the chain is exhausted. A failure older than the current step or explicitly attributed to a different model cannot advance the chain or end a one-shot role.
+
+### Account fallback integration
+
+`opencode-subscription-fallback` owns subscription rotation for Codex, OpenCode Go and configured `provider:<integration>` groups. Roles owns model-chain fallback. Install both plugins when you want an account retry before moving to another model. The subscription plugin exposes the external account rotator through the shared account-rotation contract, so Roles preserves that order and waits for its result.
+
+Subscription order is stored by OpenCode's stable `connection.id`. Labels and email addresses are display data; the Rune page shows them together with the ID. An older order written with labels is migrated only when every label has one clear connection, then saved back in ID form. Duplicate labels require a manual selection in Subscription Fallback.
 
 The cooldown accounts for `Retry-After` and `retryAfterMs`. With `fallbackRevertPolicy: "cooldown-expiry"`, the next user prompt restores the original model if it is available, its cooldown is over and at least `fallbackRevertDelayMs` has passed since the failure that moved the session away from it. The delay defaults to `300000` (5 minutes); `0` leaves only the cooldown. Set it in the plugin options in `opencode.json`, or through `revertDelayMs` of the `setFallback` method of the `roles.settings` RPC. The delay does not hold back switching to the next backup model or selecting a role or model explicitly. If a model fails and no backup is left, Roles returns to the original model as soon as its cooldown is over. The return is also checked at the end of every successful turn, because Fleet mail, goals and finished shells start turns with a synthetic message and not with a user prompt. Such a message never selects a role, and an `@role` in it stays plain text. While the original model is away, a session also moves up to the best free model between the original and the current one, after the same delay. A role selected while its first model is missing from the catalog returns to that model the same way. With `"never"`, Roles stays on the fallback model. Authentication errors, access denials and invalid requests do not trigger a switch.
 
