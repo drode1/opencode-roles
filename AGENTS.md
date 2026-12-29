@@ -2,15 +2,15 @@
 
 ## Структура плагина
 
-- Каталог Rune Desktop-плагина - `plugins/roles/`. `plugin.toml` задаёт его ID, версию, контракт и stores. Версия должна совпадать с `package.json`.
+- Каталог OpenCode Desktop-плагина - `plugins/roles/`. `plugin.toml` задаёт его ID, версию, контракт и stores. Версия должна совпадать с `package.json`.
 - `init.js` регистрирует оконные команды и панель. `settings-panel.js` редактирует сохранённую конфигурацию, `role-settings.js` проверяет её и разрешает связанные роли.
 - Сервер в `src/` собирается через Bun и Cargo в `dist/server.mjs` и `dist/roles.wasm`. Сохраняй контракт options, роли и fallback.
 
-## Контракт Rune
+## Контракт OpenCode
 
 - Сверяй вызовы API с контрактом из `plugin.toml` и закреплёнными официальными декларациями, которые загружает `scripts/build.sh --typecheck`.
 - Оставляй оконный UI в CommonJS-плагине на `@opencode/plugin` и `@opencode/ui`. Получай сервисы через контекст окна. Рендер возвращает узлы синхронно, а после завершения асинхронных действий обновляй представление.
-- Настройки редактируются в `settings-panel.js`. Сохранённые значения Rune имеют приоритет перед исходными параметрами локального OpenCode.
+- Настройки редактируются в `settings-panel.js`. Сохранённые значения OpenCode имеют приоритет перед исходными параметрами локального OpenCode.
 
 ## Репозитории и выпуски
 
@@ -25,6 +25,6 @@
 ## Проверка и поставка
 
 - `npm run check` - единая локальная и CI-проверка. Тесты должны вызывать реализацию плагина и проверять наблюдаемое поведение.
-- `scripts/build.sh` проверяет манифест и синтаксис, а в режиме `--typecheck` проверяет код по закреплённым декларациям Rune. `scripts/build-server.sh` собирает сервер из того же тега.
-- Поставкой служит исходный каталог `plugins/roles` из release tag `vX.Y.Z`. Для Rune Desktop копируй каталог из точного тега в `<data>/plugins/roles` и проверяй активацию плагина в настройках Rune.
-- Сборка называется `bundle`. Не добавляй в `package.json` скрипты `build`, `prepare`, `prepack`, `install`, `preinstall`, `postinstall`: при установке из Git npm тогда запускает вложенный `npm install`, а Rune его не выполняет и не загружает плагин.
+- `scripts/build.sh` проверяет манифест и синтаксис, а в режиме `--typecheck` проверяет код по закреплённым декларациям OpenCode. `scripts/build-server.sh` собирает сервер из того же тега.
+- Поставкой служит исходный каталог `plugins/roles` из release tag `vX.Y.Z`. Для OpenCode Desktop копируй каталог из точного тега в `<data>/plugins/roles` и проверяй активацию плагина в настройках OpenCode.
+- Сборка называется `bundle`. Не добавляй в `package.json` скрипты `build`, `prepare`, `prepack`, `install`, `preinstall`, `postinstall`: при установке из Git npm тогда запускает вложенный `npm install`, а OpenCode его не выполняет и не загружает плагин.

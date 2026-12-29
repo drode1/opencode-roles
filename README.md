@@ -7,11 +7,11 @@
 
 > **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project or Anomaly.
 
-A Rune Desktop plugin with a roles editor. Open it with `/roles` or **Settings → Roles**. Each card holds a model chain and the agent bindings. Fleet uses the same roles to assign workers.
+A OpenCode Desktop plugin with a roles editor. Open it with `/roles` or **Settings → Roles**. Each card holds a model chain and the agent bindings. Fleet uses the same roles to assign workers.
 
 ## Server
 
-A server-side roles plugin for OpenCode, used by Rune. It can:
+A server-side roles plugin for OpenCode, used by OpenCode. It can:
 
 - pick a role with `/role <name>`;
 - apply `agentRoles` to named agents automatically;
@@ -56,17 +56,17 @@ Put an exact tag into `plugins` in `opencode.json`:
 "git+https://github.com/drode1/opencode-roles.git#vX.Y.Z"
 ```
 
-## Rune Desktop
+## OpenCode Desktop
 
 The package exports both `./server` and `./gui-experimental`. Skip manual panel installation if the editor is already loaded from Git.
 
-The plugin ships as the source directory `plugins/roles` in an immutable release tag `vX.Y.Z`. Download `roles-rune-plugin-vX.Y.Z.zip` from [Releases](https://github.com/drode1/opencode-roles/releases), or clone the exact version:
+The plugin ships as the source directory `plugins/roles` in an immutable release tag `vX.Y.Z`. Download `roles-opencode-plugin-vX.Y.Z.zip` from [Releases](https://github.com/drode1/opencode-roles/releases), or clone the exact version:
 
 ```sh
 git clone --branch vX.Y.Z --depth 1 https://github.com/drode1/opencode-roles.git opencode-roles-vX.Y.Z
 ```
 
-Close Rune, keep your current `<data>/plugins/roles` for rollback and replace it with `plugins/roles` from the release. On macOS `<data>` is `~/Library/Application Support/rune-opencode`. On first start allow the plugin in **Settings → Extensions → Plugins** if Rune shows `Waiting for your OK`.
+Close OpenCode, keep your current `<data>/plugins/roles` for rollback and replace it with `plugins/roles` from the release. On macOS `<data>` is `~/Library/Application Support/opencode`. On first start allow the plugin in **Settings → Extensions → Plugins** if OpenCode shows `Waiting for your OK`.
 
 To try it without installing, from the repository root:
 
@@ -101,7 +101,7 @@ With fallback enabled, Roles handles HTTP 429 and quota errors before OpenCode r
 
 `opencode-subscription-fallback` owns subscription rotation for Codex, OpenCode Go and configured `provider:<integration>` groups. Roles owns model-chain fallback. Install both plugins when you want an account retry before moving to another model. The subscription plugin exposes the external account rotator through the shared account-rotation contract, so Roles preserves that order and waits for its result.
 
-Subscription order is stored by OpenCode's stable `connection.id`. Labels and email addresses are display data; the Rune page shows them together with the ID. An older order written with labels is migrated only when every label has one clear connection, then saved back in ID form. Duplicate labels require a manual selection in Subscription Fallback.
+Subscription order is stored by OpenCode's stable `connection.id`. Labels and email addresses are display data; the OpenCode page shows them together with the ID. An older order written with labels is migrated only when every label has one clear connection, then saved back in ID form. Duplicate labels require a manual selection in Subscription Fallback.
 
 The cooldown accounts for `Retry-After` and `retryAfterMs`. With `fallbackRevertPolicy: "cooldown-expiry"`, the next user prompt restores the original model if it is available, its cooldown is over and at least `fallbackRevertDelayMs` has passed since the failure that moved the session away from it. The delay defaults to `300000` (5 minutes); `0` leaves only the cooldown. Set it in the plugin options in `opencode.json`, or through `revertDelayMs` of the `setFallback` method of the `roles.settings` RPC. The delay does not hold back switching to the next backup model or selecting a role or model explicitly. If a model fails and no backup is left, Roles returns to the original model as soon as its cooldown is over. The return is also checked at the end of every successful turn, because Fleet mail, goals and finished shells start turns with a synthetic message and not with a user prompt. Such a message never selects a role, and an `@role` in it stays plain text. While the original model is away, a session also moves up to the best free model between the original and the current one, after the same delay. A role selected while its first model is missing from the catalog returns to that model the same way. With `"never"`, Roles stays on the fallback model. Authentication errors, access denials and invalid requests do not trigger a switch.
 
