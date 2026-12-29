@@ -5,13 +5,10 @@ cd "$(dirname "$0")/.."
 if [[ ${1:-} == --typecheck ]]; then
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT
-    base=https://raw.githubusercontent.com/anomalyco/opencode/7939c5a66431cc79db94c6ac9cd72071d1ff28d9/plugins
     mkdir -p "$stage/plugins/types"
     cp -R plugins/roles "$stage/plugins/"
+    cp -R plugins/types "$stage/plugins/"
     cp tsconfig.json "$stage/"
-    for file in opencode.d.ts types/plugin.d.ts types/ui.d.ts; do
-        curl --fail --silent --show-error --location --retry 2 "$base/$file" -o "$stage/plugins/$file"
-    done
     tsc -p "$stage/tsconfig.json"
     exit
 fi
