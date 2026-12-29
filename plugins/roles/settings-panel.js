@@ -101,6 +101,8 @@ function createRoleEditor(ctx,ui,redraw) {
     if (!started) { started=true; void Promise.resolve().then(()=>request(false)) }
     const current=draft
     const entries=current?.entries || []
+    const roleOrderGroup="roles-order"
+    const modelOrderGroup="roles-models"
     function create() {
       const name=newName.Text().trim()
       if (!/^[\p{L}\p{N}_.-]{1,80}$/u.test(name) || ["off","__proto__","constructor","prototype"].includes(name)
@@ -110,9 +112,10 @@ function createRoleEditor(ctx,ui,redraw) {
     }
     /** @param {Entry} entry */
     function card(entry) {
-      const name=entry.name
+      const name=entry.name, index=entries.indexOf(entry)
       const bindings=current?.agentRoles || {}
       const agents=Object.keys(bindings).filter(agent=>bindings[agent]===name)
+      if (!agentFields.has(entry)) agentFields.set(entry,ctx.CreateEditor(""))
       const agentEditor=/** @type {Editor} */(agentFields.get(entry))
       if (!searches.has(name)) {
         const editor=ctx.CreateEditor("")
@@ -143,7 +146,7 @@ function createRoleEditor(ctx,ui,redraw) {
         }
         search.editor.SetText(""); search.show=false
       }
-      const group="roles-models-"+name
+      const group=modelOrderGroup
       return ui.col({key:name,w:"full",gap:6,pad:10,fill:"surface-1",radius:10,border:"border-weak"},[
         ui.row({align:"center",gap:5},[
           renaming===entry ? ui.row({grow:1,gap:4},[
@@ -163,6 +166,9 @@ function createRoleEditor(ctx,ui,redraw) {
               if (busy) return
               renameField.SetText(name);renaming=entry;redraw()
             })},[ui.text(name,{role:"heading",weight:"semibold",size:15,grow:1,wrap:true})]),
+          ...[-1,1].map(delta=>button(delta<0?"↑":"↓",()=>{
+            entries.splice(index+delta,0,...entries.splice(index,1))
+          },{disabled:index+delta<0 || index+delta>=entries.length,variant:"ghost"})),
           button("×",()=>{
             if (agents.length || entries.some(e=>e.source===name)) return fail("editor.inUse")
             entries.splice(entries.indexOf(entry),1); searches.delete(name)
@@ -178,18 +184,23 @@ function createRoleEditor(ctx,ui,redraw) {
           const choices=Array.from(new Set(["",...(variants?.length?variants:["low","medium","high","xhigh","max","persistent"]),effort]))
           const anchorKey="effort:"+JSON.stringify([name,value])
           const label="Effort · "+base
-          return ui.dropZone({key:group+i,group,onDrop:view.Handler(event=>{
-            const from=Number(event.data)
-            if (busy || event.group!==group || !Number.isInteger(from) || from<0 || from>=values.length || from===i) return
-            const after=event.placement==="after" || (event.placement==="inside" && from<i)
-            const [moved]=values.splice(from,1)
-            values.splice(i-Number(from<i)+Number(after),0,moved); redraw()
+          return ui.dropZone({key:group+name+i,group,onDrop:view.Handler(event=>{
+            const [sourceName,fromText]=String(event.data).split(":")
+            const source=entries.find(item=>item.name===sourceName),from=Number(fromText)
+            if (busy || event.group!==group || !source || !Number.isInteger(from) || from<0 || from>=(source.models||[]).length) return
+            if (source===entry && from===i) return
+            const sourceValues=source.models || [], [moved]=sourceValues.splice(from,1)
+            if (!entry.models) { entry.models=[]; delete entry.source }
+            const targetValues=entry.models
+            const after=event.placement==="after" || (event.placement==="inside" && source===entry && from<i)
+            const targetIndex=source===entry ? i-Number(from<i)+Number(after) : i+Number(after)
+            targetValues.splice(Math.max(0,targetIndex),0,moved); redraw()
           })},[ui.row({w:"full",align:"center",gap:6},[
-            ui.dragItem({data:String(i),group,label:base,disabled:busy},[
+            ui.dragItem({data:name+":"+i,group,label:base,disabled:busy},[
               ui.text("=",{cursor:"grab",size:17,px:5,help:tr("editor.move")}),
             ]),
             ui.text(base,{grow:1,minW:0,shrink:true,wrap:true,size:12}),
-            ui.button({key:anchorKey,label,w:116,text:(effort || "Effort")+" ▾",size:"small",
+            ui.button({key:anchorKey,label,w:132,text:effort || "Effort",icon:"chevron-down",size:"small",
               menuTrigger:true,disabled:busy,onPress:view.Handler(async()=>{
                 if (busy) return
                 const selected=await ctx.GetService("Menu").OpenAsync({
@@ -222,19 +233,24 @@ function createRoleEditor(ctx,ui,redraw) {
               search.editor.SetText(id);search.show=false
             },{variant:"ghost",help:id})),
         ]),
-        button((showAgents.has(entry)?"▾ ":"▸ ")+tr("roleAgents")+" · "+agents.length,()=>{
-          if (showAgents.has(entry)) showAgents.delete(entry)
-          else { showAgents.add(entry); if (!agentFields.has(entry)) agentFields.set(entry,ctx.CreateEditor("")) }
-        },{variant:"ghost-muted"}),
-        showAgents.has(entry) && ui.col({w:"full",gap:4},[
-          ...agents.map(agent=>ui.row({w:"full",gap:6,align:"center"},[
+        ui.col({w:"full",gap:4},[
+          ui.text(tr("roleAgents")+" · "+agents.length,{color:"text-muted",size:13}),
+          ...agents.map((agent,agentIndex)=>ui.dropZone({key:"agent-drop:"+name+":"+agent,group:"agents-"+name,onDrop:view.Handler(event=>{
+            const from=Number(event.data)
+            if (busy || event.group!=="agents-"+name || !Number.isInteger(from) || from<0 || from>=agents.length || from===agentIndex) return
+            const ordered=[...agents]; const [moved]=ordered.splice(from,1)
+            const after=event.placement==="after" || (event.placement==="inside" && from<agentIndex)
+            ordered.splice(agentIndex-Number(from<agentIndex)+Number(after),0,moved)
+            for (const key of Object.keys(bindings)) if (bindings[key]===name) delete bindings[key]
+            for (const key of ordered) bindings[key]=name
+            redraw()
+          })},[ui.row({w:"full",gap:6,align:"center"},[
+            ui.dragItem({data:String(agentIndex),group:"agents-"+name,label:agent,disabled:busy},[
+              ui.text("=",{cursor:"grab",size:17,px:5,help:tr("editor.move")}),
+            ]),
             ui.text(agent,{grow:1,wrap:true,minW:0}),
-            ui.select({label:agent,w:145,value:name,disabled:busy,options:entries.map(e=>({label:e.name,value:e.name})),
-              onChange:view.Handler(e=>{
-                if (!busy && e.value && entries.some(item=>item.name===e.value)) {bindings[agent]=e.value; redraw()}
-              })}),
-            button("×",()=>{delete bindings[agent]},{label:tr("unlink")}),
-          ])),
+            button("×",()=>{delete bindings[agent]},{label:tr("unlink"),variant:"ghost"}),
+          ])])),
           ui.row({w:"full",gap:5},[
             ui.field({editor:agentEditor,grow:1,minW:0,disabled:busy,label:tr("agentName"),placeholder:tr("agentName")}),
             button(tr("link"),()=>{
@@ -259,7 +275,11 @@ function createRoleEditor(ctx,ui,redraw) {
           button(tr("editor.save"),()=>void request(true),{variant:"primary",disabled:!!renaming}),
           button(tr("editor.discard"),()=>void request(false)),
         ]),
-        ...entries.map(card),
+        ui.col({gap:8,w:"full",grow:1,minH:0},entries.map((entry,index)=>ui.dropZone({key:"role-drop:"+entry.name,group:roleOrderGroup,onDrop:view.Handler(event=>{
+          const from=Number(event.data)
+          if (busy || event.group!==roleOrderGroup || !Number.isInteger(from) || from<0 || from>=entries.length || from===index) return
+          const [moved]=entries.splice(from,1); const after=event.placement==="after" || (event.placement==="inside" && from<index); entries.splice(index-Number(from<index)+Number(after),0,moved); redraw()
+        })},[ui.dragItem({data:String(index),group:roleOrderGroup,label:entry.name,disabled:busy},[card(entry)])]))),
       ]),
     ])
   }

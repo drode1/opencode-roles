@@ -1,17 +1,18 @@
 const {test}=require("node:test")
 const assert=require("node:assert/strict")
+const {setImmediate}=require("node:timers")
 const {fixture}=require("./editor-fixture.cjs")
 const {reaches}=require("../plugins/roles/settings-panel.js")
 for(const locale of ["ru","en"]){
  test(locale+": grips, effort, name creation, custom model and exclusive links",async()=>{
   const {tr,nodes,press,search,open,save,read,menu}=fixture(locale)
   await open()
-  const drops=nodes().filter(n=>n.type==="dropZone")
+  const drops=nodes().filter(n=>n.type==="dropZone" && n.group==="roles-models")
   const grip=drops[0].children[0].children[0]
   assert.equal(grip.type,"dragItem")
   assert.equal(grip.children[0].text,"=")
   drops[2].onDrop({group:"another",data:"0",placement:"after"})
-  assert.equal(nodes().find(n=>n.menuTrigger).text,"low ▾")
+  assert.equal(nodes().find(n=>n.menuTrigger).text,"low")
   drops[2].onDrop({group:grip.group,data:grip.data,placement:"after"})
   menu.next="effort:high"
   await nodes().find(n=>n.label==="Effort · p/a").onPress()
@@ -55,19 +56,28 @@ test("effort menus anchor to their own model across roles and ignore stale selec
  await second.onPress()
  assert.equal(menu.opened[1].anchorKey,second.key)
  assert.equal(menu.opened[1].side,"bottom")
- assert.equal(triggers()[0].text,"Effort ▾")
+ assert.equal(triggers()[0].text,"Effort")
  menu.next="effort:"
  await triggers()[1].onPress()
  assert.ok(menu.opened[2].items.find(item=>item.id==="effort:high").checked)
- assert.equal(triggers()[1].text,"Effort ▾")
+ assert.equal(triggers()[1].text,"Effort")
  menu.next="effort:high"
  const pending=triggers()[0].onPress()
- const drops=nodes().filter(n=>n.type==="dropZone")
- drops[2].onDrop({group:drops[2].group,data:"1",placement:"after"})
+ const drops=nodes().filter(n=>n.type==="dropZone" && n.group==="roles-models")
+ drops[2].onDrop({group:drops[2].group,data:"root:1",placement:"after"})
  await pending
  await save()
  assert.deepEqual(read().entries[0].models,["p/a:low","p/c","p/b"])
  assert.deepEqual(read().entries[1].models,["p/b"])
+})
+
+test("models can move between roles while preserving their effort",async()=>{
+ const h=fixture("en");await h.open()
+ const drops=h.nodes().filter(n=>n.type==="dropZone" && n.group==="roles-models")
+ drops.find(n=>n.key.endsWith("other0")).onDrop({group:"roles-models",data:"root:0",placement:"after"})
+ h.press("Save roles");await new Promise(r=>setImmediate(r))
+ assert.deepEqual(h.read().entries[0].models,["p/b","p/c"])
+ assert.deepEqual(h.read().entries[1].models,["p/b","p/a:low"])
 })
 test("indirect links cannot form a cycle",()=>{
  const entries=[{name:"a",source:"b"},{name:"b",source:"c"},{name:"c",models:["p/m"]}]
