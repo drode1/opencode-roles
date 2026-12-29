@@ -48,6 +48,8 @@ role: "@implement"
 
 Project files override global files with the same agent name. An explicit `agentRoles` entry overrides a Markdown alias. When the primary model of the resolved role is unavailable, Roles selects the next available model from that role's chain.
 
+Keep only built-in OpenCode agents, such as `build`, `plan`, `explore` and `summary`, in `agentRoles`: they have no Markdown file. Set the roles of your own agents in their files. A duplicate entry in `agentRoles` overrides the file, so later edits to the role in the file have no effect.
+
 Replace the old `opencode-roles-server` entry in `opencode.json`, keep its `options` and update the helper from the same tag.
 
 Put an exact tag into `plugins` in `opencode.json`:
