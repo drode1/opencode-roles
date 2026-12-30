@@ -119,7 +119,7 @@ function createRoleEditor(ctx,ui,redraw) {
       const agentEditor=/** @type {Editor} */(agentFields.get(entry))
       if (!searches.has(name)) {
         const editor=ctx.CreateEditor("")
-        const state={editor,roles:false,show:false}
+        const state={editor,roles:!!entry.source,show:false}
         editor.Changed.Connect(()=>{activeSearch=name; state.show=true; redraw()})
         editor.FocusChanged.Connect(focused=>{if (focused) {activeSearch=name; state.show=true; redraw()}})
         searches.set(name,state)
@@ -128,17 +128,14 @@ function createRoleEditor(ctx,ui,redraw) {
       const query=search.editor.Text().trim()
       const lower=query.toLowerCase()
       const values=entry.models || []
-      const modelNames=Array.from(catalog.keys()).filter(id=>!values.includes(id))
-      const roleNames=entries.filter(e=>e.name!==name && e.name!==entry.source && !reaches(entries,e.name,name)).map(e=>e.name)
-      const names=[...modelNames,...roleNames]
+      const names=search.roles ? entries.filter(e=>!reaches(entries,e.name,name) && e.name!==entry.source).map(e=>e.name)
+        : Array.from(catalog.keys()).filter(id=>!values.includes(id))
       const matches=names.filter(id=>id.toLowerCase().includes(lower))
-      const custom=/^[^/\s:#]+\/[^/\s:#][^\s:#]*$/.test(query)
-        && !catalog.has(query) && !values.includes(query) && !roleNames.includes(query)
+      const custom=!search.roles && /^[^/\s:#]+\/[^/\s:#][^\s:#]*$/.test(query) && !catalog.has(query) && !values.includes(query)
       const candidate=matches.includes(query) || custom ? query : matches.length===1 ? matches[0] : undefined
-      const roleCandidate=!!candidate && roleNames.includes(candidate)
       function add() {
         if (!candidate) return
-        if (roleCandidate) {
+        if (search.roles) {
           if (reaches(entries,candidate,name) || !entries.some(e=>e.name===candidate)) return fail("editor.cycle")
           delete entry.models
           entry.source=candidate
@@ -179,7 +176,7 @@ function createRoleEditor(ctx,ui,redraw) {
         ]),
         entry.source && ui.row({align:"center",gap:6},[
           ui.text("↳ "+entry.source,{grow:1,wrap:true}),
-          button("×",()=>{delete entry.source; entry.models=[]},{label:tr("editor.unlink")}),
+          button("×",()=>{delete entry.source; entry.models=[];search.roles=false},{label:tr("editor.unlink")}),
         ]),
         ...values.map((value,i)=>{
           const [base,effort=""]=value.split(":")
@@ -227,14 +224,17 @@ function createRoleEditor(ctx,ui,redraw) {
         }),
         ui.row({w:"full",align:"center",gap:6},[
           ui.field({editor:search.editor,grow:1,minW:0,disabled:busy,icon:"search",label:tr("editor.search")+" · "+name,
-            placeholder:tr("editor.findModel"),clearable:true}),
+            placeholder:tr(search.roles?"editor.findRole":"editor.findModel"),clearable:true}),
           button(tr("editor.add"),add,{disabled:!candidate || !query,
-            help:!!entry.source!==roleCandidate?tr("editor.replace"):undefined}),
+            help:!!entry.source!==search.roles?tr("editor.replace"):undefined}),
         ]),
         activeSearch===name && search.show && ui.col({gap:3,w:"full"},[
-          !!query && !!entry.source!==roleCandidate && ui.text(tr("editor.replace"),{color:"status-warning",size:12,wrap:true}),
+          button(tr(search.roles?"editor.toModels":"editor.toRoles"),()=>{
+            activeSearch=name;search.roles=!search.roles;search.editor.SetText("");search.show=true;search.editor.Focus()
+          },{variant:"outline"}),
+          !!query && !!entry.source!==search.roles && ui.text(tr("editor.replace"),{color:"status-warning",size:12,wrap:true}),
           ...[...(custom?[query]:[]),...matches.slice(0,7)].map(id=>
-            button((!catalog.has(id) && !roleNames.includes(id)?tr("editor.newModel")+" ":"")+id,()=>{
+            button((!search.roles && !catalog.has(id)?tr("editor.newModel")+" ":"")+id,()=>{
               search.editor.SetText(id);search.show=false
             },{variant:"ghost",help:id})),
         ]),
