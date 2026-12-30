@@ -1,0 +1,15 @@
+[package]
+name = "roles-rune"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rune = { git = "ssh://git@github.com/anomalyco/rune.git", rev = "9f5126a8ce8e92dda7b061b36487900e30b3219a", features = [
+  "keys-overlay",
+] }
+rune-kit = { git = "ssh://git@github.com/anomalyco/rune.git", rev = "9f5126a8ce8e92dda7b061b36487900e30b3219a" }
+rune-theme-opencode = { git = "ssh://git@github.com/anomalyco/rune.git", rev = "9f5126a8ce8e92dda7b061b36487900e30b3219a" }
+
+[lints.rust]
+unsafe_code = "forbid"

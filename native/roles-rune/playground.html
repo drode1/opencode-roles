@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roles Rune layout playground</title>
+<style>
+:root {
+  --sidebar: 250px;
+  --content: 900px;
+  --left: 16px;
+  --top: 26px;
+  --gap: 12px;
+  --radius: 13px;
+  --card-gap: 16px;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-width: 1180px;
+  min-height: 100vh;
+  color: #f5f5f5;
+  background: #111;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.app { min-height: 100vh; display: flex; }
+.sidebar {
+  width: var(--sidebar);
+  flex: 0 0 var(--sidebar);
+  padding: 20px 14px;
+  background: #242424;
+  border-right: 1px solid #303030;
+}
+.back { padding: 14px 10px 26px; font-size: 20px; }
+.search { color: #aaa; padding: 10px; margin-bottom: 16px; }
+.nav { display: grid; gap: 2px; }
+.nav div { padding: 9px 12px; border-radius: 8px; color: #aaa; }
+.nav .selected { background: #414141; color: #fff; }
+.content {
+  width: var(--content);
+  padding: var(--top) var(--left);
+  background: #151515;
+}
+h1 { font-size: 23px; margin: 0 0 14px; }
+.subtitle { color: #aaa; font-size: 18px; margin-bottom: 30px; }
+.toolbar, .actions { display: flex; gap: 8px; align-items: center; }
+.toolbar input { flex: 1; }
+input, button {
+  color: #eee; background: #1b1b1b; border: 1px solid #4a4a4a;
+  border-radius: 8px; padding: 7px 10px; font: inherit; font-size: 13px;
+}
+button { background: #303030; cursor: pointer; font-weight: 600; }
+.actions { margin: 14px 0 16px; }
+.cards { display: grid; gap: var(--card-gap); }
+.card {
+  background: #242424; border: 1px solid #454545; border-radius: var(--radius);
+  padding: 14px; min-height: 210px; position: relative;
+}
+.card-title { display: flex; justify-content: space-between; font-size: 20px; font-weight: 700; margin-bottom: 16px; }
+.model { display: flex; align-items: center; gap: 10px; height: 42px; }
+.model .grip { width: 20px; color: #eee; font-weight: 700; cursor: grab; }
+.model .name { flex: 1; }
+.effort { min-width: 125px; text-align: center; padding: 8px; border: 1px solid #4a4a4a; border-radius: 8px; }
+.remove { font-size: 20px; }
+.card-search { display: flex; gap: 8px; margin-top: 4px; }
+.card-search input { flex: 1; }
+.agents { color: #aaa; margin-top: 14px; }
+.agent-row { display: flex; align-items: center; gap: 10px; height: 34px; }
+.agent-row .grip { width: 20px; color: #eee; font-weight: 700; cursor: grab; }
+.agent-row .name { flex: 1; }
+.agent-link { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+.agent-link span { flex: 1; color: #aaa; }
+.grip-h {
+  position: fixed; top: 0; bottom: 0; width: 8px; cursor: ew-resize; z-index: 5;
+  background: transparent;
+}
+#sidebarGrip { left: calc(var(--sidebar) - 4px); }
+#contentGrip { left: calc(var(--sidebar) + var(--content) - 4px); }
+.drag-note { position: fixed; right: 18px; bottom: 18px; color: #999; font-size: 12px; }
+.panel {
+  position: fixed; right: 18px; top: 18px; width: 260px; padding: 14px;
+  background: #202020; border: 1px solid #555; border-radius: 10px; box-shadow: 0 8px 30px #0008;
+}
+.panel h2 { margin: 0 0 12px; font-size: 15px; }
+.control { display: grid; grid-template-columns: 1fr 70px; gap: 8px; align-items: center; margin: 8px 0; color: #bbb; font-size: 12px; }
+.control input { width: 100%; padding: 4px; }
+pre { margin: 12px 0 0; white-space: pre-wrap; color: #9fe3a6; font-size: 10px; line-height: 1.35; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="back">← Back to app</div>
+    <div class="search">⌕ Search</div>
+    <div class="nav">
+      <div>— Preferences</div><div>✧ Appearance</div><div>◉ Notifications</div>
+      <div>▤ Shortcuts</div><div>□ Providers</div><div>▣ Models</div><div>＋ Extensions</div>
+      <div>□ Projects</div><div>→ Worktrees</div><div>ⓘ Server</div><div>▣ Pairing</div>
+      <div>⌕ Browser</div><div class="selected">☆ Roles</div><div>△ Experimental</div><div>ⓘ About</div>
+    </div>
+  </aside>
+  <main class="content">
+    <h1>Roles</h1>
+    <div class="subtitle">Roles, model chains and agent bindings</div>
+    <div class="toolbar"><input placeholder="Role name"><button>＋ Add role</button></div>
+    <div class="actions"><button>Save roles</button><button>Discard changes</button></div>
+    <section class="cards">
+      <article class="card"><div class="card-title"><span>developer</span><span>×</span></div>
+        <div class="model"><span class="grip">=</span><span class="name">openai/gpt-6.3-astra</span><span class="effort">medium⌄</span><span class="remove">×</span></div>
+        <div class="model"><span class="grip">=</span><span class="name">opencode/flat-v1.1-free</span><span class="effort">medium⌄</span><span class="remove">×</span></div>
+        <div class="card-search"><input placeholder="Search models or provider/model-id"><button>Add</button></div>
+        <div class="agents">Role agents</div>
+        <div class="agent-row"><span class="grip">=</span><span class="name">build</span><span>×</span></div>
+        <div class="agent-row"><span class="grip">=</span><span class="name">plan</span><span>×</span></div>
+        <div class="agent-link"><span>Agent name</span><button>Link agent</button></div>
+      </article>
+      <article class="card"><div class="card-title"><span>reviewer</span><span>×</span></div>
+        <div class="model"><span class="grip">=</span><span class="name">anthropic/claude-opus-5-6</span><span class="effort">medium⌄</span><span class="remove">×</span></div>
+        <div class="model"><span class="grip">=</span><span class="name">anthropic/claude-sonnet-5-6</span><span class="effort">medium⌄</span><span class="remove">×</span></div>
+        <div class="card-search"><input placeholder="Search models or provider/model-id"><button>Add</button></div>
+        <div class="agents">Role agents</div>
+        <div class="agent-row"><span class="grip">=</span><span class="name">review</span><span>×</span></div>
+        <div class="agent-link"><span>Agent name</span><button>Link agent</button></div>
+      </article>
+      <article class="card"><div class="card-title"><span>fixer</span><span>×</span></div>
+        <div class="model"><span class="grip">=</span><span class="name">cursor/grok-4.7</span><span class="effort">high⌄</span><span class="remove">×</span></div>
+        <div class="card-search"><input placeholder="Search models or provider/model-id"><button>Add</button></div>
+        <div class="agents">Role agents</div>
+        <div class="agent-link"><span>Agent name</span><button>Link agent</button></div>
+      </article>
+    </section>
+  </main>
+</div>
+<div id="sidebarGrip" class="grip-h" title="Перетащить границу Sidebar"></div>
+<div id="contentGrip" class="grip-h" title="Перетащить ширину контента"></div>
+<section class="panel">
+  <h2>Rune layout playground</h2>
+  <div class="control"><label>Content left / pl</label><input id="left" type="range" min="16" max="100" value="16"></div>
+  <div class="control"><label>Content top / pt</label><input id="top" type="range" min="16" max="100" value="26"></div>
+  <div class="control"><label>Card gap</label><input id="cardGap" type="range" min="4" max="32" value="12"></div>
+  <div class="control"><label>Card radius</label><input id="radius" type="range" min="0" max="24" value="13"></div>
+  <pre id="values"></pre>
+  <div style="color:#888;font-size:11px;margin-top:10px">Тяни вертикальные границы или ползунки. Пришли скриншот и напиши, что оставить.</div>
+</section>
+<div class="drag-note">Перетаскивай границы Sidebar и контента</div>
+<script>
+const root = document.documentElement;
+const values = document.querySelector('#values');
+const controls = { left: 'px', top: 'px', cardGap: 'px', radius: 'px' };
+function update() {
+  values.textContent =
+`sidebar: ${getComputedStyle(root).getPropertyValue('--sidebar').trim()}
+content: ${getComputedStyle(root).getPropertyValue('--content').trim()}
+pl: ${document.querySelector('#left').value}
+pt: ${document.querySelector('#top').value}
+gap: ${document.querySelector('#cardGap').value}
+radius: ${document.querySelector('#radius').value}
+
+// main.rs
+.w(${Math.round(parseFloat(getComputedStyle(root).getPropertyValue('--content')))})
+.pl(${document.querySelector('#left').value}.0)
+.pt(${document.querySelector('#top').value}.0)
+.gap(${document.querySelector('#cardGap').value}.0)`;
+}
+for (const [id, unit] of Object.entries(controls)) {
+  document.querySelector('#' + id).addEventListener('input', e => {
+    root.style.setProperty('--' + (id === 'cardGap' ? 'card-gap' : id), e.target.value + unit);
+    update();
+  });
+}
+function resizeVariable(name, start, min, max, clientX) {
+  const value = Math.max(min, Math.min(max, start + clientX));
+  root.style.setProperty(name, value + 'px');
+  update();
+}
+function dragHandle(el, variable, min, max) {
+  el.addEventListener('pointerdown', e => {
+    e.preventDefault(); el.setPointerCapture(e.pointerId);
+    const start = parseFloat(getComputedStyle(root).getPropertyValue(variable));
+    const x0 = e.clientX;
+    const move = ev => resizeVariable(variable, start, min, max, ev.clientX - x0);
+    const stop = () => { el.releasePointerCapture(e.pointerId); el.removeEventListener('pointermove', move); };
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', stop, {once:true});
+  });
+}
+dragHandle(document.querySelector('#sidebarGrip'), '--sidebar', 190, 380, 0);
+dragHandle(document.querySelector('#contentGrip'), '--content', 700, 1300, 0);
+update();
+</script>
+</body>
+</html>

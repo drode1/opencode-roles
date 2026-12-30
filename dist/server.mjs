@@ -1,7 +1,4 @@
 // @bun
-// src/index.ts
-import { readFile as readFile2 } from "fs/promises";
-
 // src/agent-roles.ts
 import { readdir, readFile } from "fs/promises";
 import { homedir } from "os";
@@ -134,7 +131,7 @@ function longerDelay(error, now = Date.now()) {
   return Math.max(positive(error.retryAfterMs) ?? 0, reset ?? 0, retryAfter(error.response?.headers, now) ?? 0) || undefined;
 }
 
-// src/role-settings.ts
+// src/features/roles/role-settings.ts
 var ROLE_SETTINGS_KEY = "role-settings";
 var defaultRevertDelayMs = 5 * 60000;
 function isRevertDelay(value) {
@@ -429,7 +426,6 @@ class RoleSettings {
     return run;
   }
 }
-
 // src/rpc.ts
 var ModelRef = { type: "string" };
 var Role = {
@@ -587,7 +583,174 @@ async function createRoleSettingsRpc() {
   return Rpc.define(roleSettingsRpcDefinition);
 }
 
-// src/index.ts
+// src/sidecar.ts
+import { accessSync, constants } from "fs";
+import { spawn } from "child_process";
+import { dirname, join as join2 } from "path";
+import { fileURLToPath } from "url";
+import { createInterface } from "readline";
+var PROTOCOL = "v1";
+var selectedSidecar;
+var client;
+function executableName() {
+  return process.platform === "win32" ? "opencode-roles-sidecar.exe" : "opencode-roles-sidecar";
+}
+function sidecarPath() {
+  const configured = process.env.OPENCODE_ROLES_SIDECAR?.trim();
+  if (configured)
+    return configured;
+  const here = dirname(fileURLToPath(import.meta.url));
+  const root = dirname(here);
+  const executable = executableName();
+  const candidates = [
+    join2(here, "sidecar", `${process.platform}-${process.arch}`, executable),
+    join2(root, "dist", "sidecar", `${process.platform}-${process.arch}`, executable),
+    join2(root, "target", "release", executable),
+    join2(root, "target", "debug", executable)
+  ];
+  for (const candidate of candidates) {
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {}
+  }
+  throw new Error("OpenCode Roles Rust sidecar is unavailable; install a package with its platform binary");
+}
+function resolveSidecarPath() {
+  if (!selectedSidecar)
+    selectedSidecar = sidecarPath();
+  return selectedSidecar;
+}
+function encode(value) {
+  return Buffer.from(String(value ?? ""), "utf8").toString("base64");
+}
+function decode(value) {
+  return Buffer.from(value, "base64").toString("utf8");
+}
+
+class SidecarClient {
+  child;
+  lines;
+  pending;
+  queue = Promise.resolve();
+  errorText = "";
+  dead = false;
+  constructor(executable) {
+    this.child = spawn(executable, [], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    this.lines = createInterface({ input: this.child.stdout });
+    this.lines.on("line", (line) => this.onLine(line));
+    this.child.stderr.setEncoding("utf8").on("data", (text) => {
+      this.errorText = (this.errorText + text).slice(-2048);
+    });
+    this.child.on("error", (error) => this.fail(error));
+    this.child.on("exit", (code, signal) => {
+      this.dead = true;
+      this.fail(new Error(this.errorText || `Roles sidecar exited (${code ?? signal ?? "unknown"})`));
+    });
+  }
+  onLine(line) {
+    const pending = this.pending;
+    if (!pending)
+      return;
+    this.pending = undefined;
+    try {
+      const parts = line.split("\t");
+      if (parts[0] !== PROTOCOL)
+        throw new Error("Roles sidecar returned an unsupported protocol");
+      if (parts[1] === "error") {
+        throw new Error(decode(parts[2] ?? "") || "Roles sidecar rejected the request");
+      }
+      if (parts[1] === "none") {
+        if (parts[2] !== pending.command || parts.length !== 3)
+          throw new Error("Roles sidecar returned an invalid empty response");
+        pending.resolve(null);
+        return;
+      }
+      if (parts[1] !== "ok" || parts[2] !== pending.command) {
+        throw new Error("Roles sidecar returned an invalid response status");
+      }
+      pending.resolve(parts.slice(3).map(decode));
+    } catch (error) {
+      pending.reject(error);
+    }
+  }
+  fail(error) {
+    const pending = this.pending;
+    this.pending = undefined;
+    pending?.reject(error);
+  }
+  call(command, fields) {
+    const run = () => this.perform(command, fields);
+    const result = this.queue.then(run, run);
+    this.queue = result.catch(() => {});
+    return result;
+  }
+  perform(command, fields) {
+    if (this.dead)
+      return Promise.reject(new Error("Roles sidecar is closed"));
+    const request = [PROTOCOL, command, ...fields].join("\t") + `
+`;
+    return new Promise((resolve, reject) => {
+      this.pending = { command, resolve, reject };
+      try {
+        this.child.stdin.write(request);
+      } catch (error) {
+        this.pending = undefined;
+        reject(error);
+      }
+    });
+  }
+  close() {
+    if (this.dead)
+      return;
+    this.dead = true;
+    this.fail(new Error("Roles sidecar closed"));
+    this.lines.close();
+    this.child.kill();
+  }
+}
+function ensureClient() {
+  if (!client)
+    client = new SidecarClient(resolveSidecarPath());
+  return client;
+}
+async function call(command, fields) {
+  return ensureClient().call(command, fields);
+}
+async function selectModel(args, input) {
+  const values = await call("select", [encode(args), encode(input)]);
+  if (values === null)
+    return;
+  if (values.length !== 1 || !values[0])
+    throw new Error("Roles sidecar returned an invalid model selection");
+  const [selector, variant] = values[0].split("#", 2);
+  const slash = selector.indexOf("/");
+  if (slash <= 0 || slash === selector.length - 1)
+    throw new Error("Roles sidecar returned an invalid model reference");
+  return { providerID: selector.slice(0, slash), id: selector.slice(slash + 1), ...variant ? { variant } : {} };
+}
+async function fallbackDecision(error, retry, retryAfterMs) {
+  const values = await call("fallback", [
+    encode(error.type),
+    error.status === undefined ? "" : String(error.status),
+    encode(error.message),
+    encode(error.response?.body),
+    String(Math.max(0, Math.floor(retryAfterMs ?? 0))),
+    retry ? "1" : "0"
+  ]);
+  if (values === null || values.length !== 2)
+    throw new Error("Roles sidecar returned an invalid fallback decision");
+  const cooldownMs = Number(values[1]);
+  if (!Number.isSafeInteger(cooldownMs) || cooldownMs < 0)
+    throw new Error("Roles sidecar returned an invalid fallback delay");
+  return { error: values[0] || undefined, cooldownMs };
+}
+process.once("exit", () => {
+  if (client)
+    client.close();
+});
+
+// src/features/roles/runtime.ts
 class SelectionError extends Error {
   code;
   constructor(code, message) {
@@ -608,53 +771,6 @@ var eventTypes = [
 function modelRef(model) {
   const variant = model.variant && model.variant !== "default" ? `#${model.variant}` : "";
   return `${model.providerID}/${model.id}${variant}`;
-}
-function cooldownMs({ error, retryAfterMs }) {
-  if (retryAfterMs && retryAfterMs > 0)
-    return retryAfterMs;
-  switch (error) {
-    case "provider.rate-limit":
-      return 30000;
-    case "provider.internal":
-      return 20000;
-    case "provider.quota":
-    case "provider.free-limit":
-    case "provider.go-limit":
-    case "provider.chatgpt-limit":
-    case "provider.chatgpt-workspace-limit":
-    case "provider.model-budget-limit":
-      return 30 * 60000;
-    default:
-      return 5 * 60000;
-  }
-}
-var rateLimitErrorTypes = new Set([
-  "provider.rate-limit",
-  "provider.quota",
-  "provider.free-limit",
-  "provider.go-limit",
-  "provider.chatgpt-limit",
-  "provider.chatgpt-workspace-limit",
-  "provider.model-budget-limit"
-]);
-function fallbackError(error, retry) {
-  const { type, status, message, response } = error;
-  const text = [type, message, response?.body].join(`
-`);
-  if (status && status >= 400 && status < 500 && status !== 429 && status !== 408)
-    return;
-  const permanent = /provider\.(auth|budget-limit|content-filter|unsupported-operation)|permission\.rejected|denied|not[-_ ]found|invalid[-_ ](request|api[-_ ]key)|authentication|unauthorized|forbidden|"status(?:_?code)?"\s*:\s*(400|401|403|404|422)\b/i;
-  if (permanent.test(text))
-    return;
-  if (rateLimitErrorTypes.has(type))
-    return type;
-  if (/insufficient[_ -]quota|quota[_ -](exceeded|exhausted)|usage[_ -]limit|out of usage/i.test(text))
-    return "provider.quota";
-  if (status === 429 || /"status(?:_?code)?"\s*:\s*429\b|rate[-_ ]?limit|too many requests|resource[_ -]exhausted|capacity_limit/i.test(text)) {
-    return "provider.rate-limit";
-  }
-  if (!retry && ["provider.transport", "provider.internal", "provider.timeout", "provider.no-route"].includes(type))
-    return type;
 }
 function namesModel(message, { providerID, id }) {
   const name = `${providerID}/${id}`;
@@ -691,37 +807,17 @@ var catalogWaitMs = 3000;
 var recentMs = 7 * 24 * 60 * 60000;
 var chainText = (chain) => chain.join(`
 `);
-async function loadSelector() {
-  const bytes = await readFile2(new URL("./roles.wasm", import.meta.url));
-  const { instance } = await WebAssembly.instantiate(bytes);
-  const engine = instance.exports;
-  const encoder = new TextEncoder;
-  const decoder = new TextDecoder;
-  return async function select(ctx, chain, args) {
-    const { data } = await ctx.model.list();
-    const catalog = data.filter((model) => model.enabled && model.status === "active").map((model) => [model.providerID, model.id, ...model.variants.map(({ id }) => id)].join("\t"));
-    const input = encoder.encode(`${args.join(`
-`)}
-
-${chain.join(`
+async function selectFromCatalog(ctx, chain, args) {
+  const { data } = await ctx.model.list();
+  const catalog = data.filter((model) => model.enabled && model.status === "active").map((model) => [model.providerID, model.id, ...model.variants.map(({ id }) => id)].join("\t"));
+  return selectModel(args.join(`
+`), `${chain.join(`
 `)}
 
 ${catalog.join(`
 `)}`);
-    const offset = engine.reserve(input.length);
-    new Uint8Array(engine.memory.buffer, offset, input.length).set(input);
-    const size = engine.run();
-    if (size < 0)
-      throw new Error("opencode-roles: invalid model selection input");
-    if (!size)
-      return;
-    const value = decoder.decode(new Uint8Array(engine.memory.buffer, engine.output(), size));
-    const [selector, variant] = value.split("#", 2);
-    const slash = selector.indexOf("/");
-    return { providerID: selector.slice(0, slash), id: selector.slice(slash + 1), ...variant ? { variant } : {} };
-  };
 }
-var src_default = {
+var runtime_default = {
   id: "roles",
   async setup(ctx) {
     const startedAt = Date.now();
@@ -743,7 +839,7 @@ var src_default = {
       if (!roleSettings.has(role))
         throw new Error(`opencode-roles: unknown role @${role} for agent ${agent}`);
     }
-    const select = await loadSelector();
+    const select = (host, chain, args) => selectFromCatalog(host, chain, args);
     if (ctx.agent.transform) {
       const initialModels = new Map;
       for (const [agent, role] of agentRoles) {
@@ -1269,7 +1365,7 @@ var src_default = {
         const attempt = retry || session.outcome === "failed" ? failure : undefined;
         if (attempt) {
           const key = `${attempt.model.providerID}/${attempt.model.id}`;
-          cooldowns[key] = Math.max(cooldowns[key] ?? 0, attempt.failedAt + cooldownMs(attempt));
+          cooldowns[key] = Math.max(cooldowns[key] ?? 0, attempt.failedAt + (attempt.cooldownMs ?? attempt.retryAfterMs ?? 0));
         }
         let primary = bound?.primary;
         let fallbackAt = bound?.fallbackAt;
@@ -1363,8 +1459,8 @@ var src_default = {
       return session.model && namesModel(error.message, session.model) ? session.model : undefined;
     }
     await ctx.session.hook("retry", async (event) => {
-      const error = fallbackError(event.error, true);
-      if (!error)
+      const decision = await fallbackDecision(event.error, true, longerDelay(event.error));
+      if (!decision.error)
         return;
       for (const rotate of accountRotators()) {
         if (await rotate(event).catch(() => false))
@@ -1374,9 +1470,10 @@ var src_default = {
         const failedAt = Date.now();
         await fallbackLocked(event.sessionID, {
           model: event.model,
-          error,
+          error: decision.error,
           failedAt,
-          retryAfterMs: longerDelay(event.error, failedAt)
+          retryAfterMs: longerDelay(event.error, failedAt),
+          cooldownMs: decision.cooldownMs
         }, false, event);
       });
     });
@@ -1415,13 +1512,19 @@ var src_default = {
             continue;
           }
           if (event.type === "session.execution.failed" && error) {
-            const type = fallbackError(error, false);
-            const failed = type && (step?.model ?? await unavailableModel(sessionID, error));
-            if (!type || !failed)
+            const decision = await fallbackDecision(error, false, longerDelay(error, event.created));
+            const failed = decision.error && (step?.model ?? await unavailableModel(sessionID, error));
+            if (!decision.error || !failed)
               continue;
-            const failure = { model: failed, error: type, failedAt: event.created, retryAfterMs: longerDelay(error, event.created) };
+            const failure = {
+              model: failed,
+              error: decision.error,
+              failedAt: event.created,
+              retryAfterMs: longerDelay(error, event.created),
+              cooldownMs: decision.cooldownMs
+            };
             pending.set(sessionID, failure);
-            locked(sessionID, async () => {
+            await locked(sessionID, async () => {
               if (pending.get(sessionID) === failure && await fallbackLocked(sessionID, failure, false) && pending.get(sessionID) === failure)
                 pending.delete(sessionID);
             }).catch((error) => {
@@ -1445,6 +1548,9 @@ var src_default = {
     return () => controller.abort();
   }
 };
+
+// src/index.ts
+var src_default = runtime_default;
 export {
   src_default as default
 };

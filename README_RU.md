@@ -22,6 +22,10 @@
 
 Элемент цепочки роли записывается как `provider/model:effort`. Модель провайдера, чей id сам начинается с `@` (например, роль OMP `omp/@slow` из плагина `opencode-omp-acp`), тоже допустима, в том числе с effort: `omp/@slow:high`. Id вида `provider/model@tag` без `#` по-прежнему не принимается.
 
+### Архитектура runtime
+
+Пакет сохраняет контракт плагина OpenCode в небольшом JavaScript-адаптере, а выбор моделей, классификация fallback-ошибок и расчёт блокировок выполняются в поставляемом Rust sidecar. Адаптер запускает `dist/sidecar/<platform>-<arch>/opencode-roles-sidecar` через построчный `v1` stdio RPC. Переменная `OPENCODE_ROLES_SIDECAR` предназначена для локальной разработки и диагностики. Текущий переход охватывает server/runtime; существующий Desktop-редактор не изменяется без согласования и локальной проверки UI.
+
 ### Alias роли в Markdown-агенте
 
 Roles читает Markdown-файлы агентов верхнего уровня из следующих каталогов:
@@ -116,7 +120,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` проверяет OpenCode и сервер. Для сборки `dist/server.mjs` и `dist/roles.wasm` нужны Bun и Rust из `rust-toolchain.toml` с целью `wasm32-unknown-unknown`.
+`npm run check` проверяет редактор, сервер и Rust sidecar. `npm run bundle` создаёт `dist/server.mjs` и platform-specific sidecar в `dist/sidecar/` с помощью Bun и закреплённого Rust toolchain. В пакет должен входить sidecar для каждой поддерживаемой платформы.
 
 ## Лицензия
 

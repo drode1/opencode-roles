@@ -3,14 +3,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ ${1:-} == --typecheck ]]; then
-    stage=$(mktemp -d)
-    trap 'rm -rf "$stage"' EXIT
-    mkdir -p "$stage/plugins/types"
-    cp -R plugins/roles "$stage/plugins/"
-    cp -R plugins/types "$stage/plugins/"
-    cp tsconfig.json "$stage/"
-    tsc -p "$stage/tsconfig.json"
-    exit
+	stage=$(mktemp -d)
+	trap 'rm -rf "$stage"' EXIT
+	mkdir -p "$stage/plugins/types"
+	cp -R plugins/roles "$stage/plugins/"
+	cp -R plugins/types "$stage/plugins/"
+	cp tsconfig.json "$stage/"
+	tsc -p "$stage/tsconfig.json"
+	exit
 fi
 
 python3 - <<'PY'

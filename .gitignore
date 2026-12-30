@@ -1,3 +1,5 @@
 /target/
 /dist/
 /node_modules/
+native/roles-rune/target/
+native/roles-rune/*.png

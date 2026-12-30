@@ -1,4 +1,4 @@
-#![cfg(any(test, target_arch = "wasm32"))]
+#![forbid(unsafe_code)]
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Model<'a> {
@@ -6,6 +6,9 @@ struct Model<'a> {
     id: &'a str,
     variant: Option<&'a str>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ModelSelectionError;
 
 impl<'a> Model<'a> {
     fn parse(value: &'a str, separator: char) -> Option<Self> {
@@ -99,19 +102,20 @@ fn select<'a>(
     })
 }
 
-fn choose<'a>(args: &'a str, input: &'a str) -> Result<Option<Model<'a>>, ()> {
+fn choose<'a>(args: &'a str, input: &'a str) -> Result<Option<Model<'a>>, ModelSelectionError> {
     let mut args = args.lines();
     let mode = args.next();
     let current = match mode {
         Some("first" | "first-catalog") => None,
         Some("next" | "next-default") => {
-            let current = Model::parse(args.next().ok_or(())?, '#').ok_or(())?;
+            let current = Model::parse(args.next().ok_or(ModelSelectionError)?, '#')
+                .ok_or(ModelSelectionError)?;
             if !args.next().is_some_and(can_fallback) {
                 return Ok(None);
             }
             Some(current)
         }
-        _ => return Err(()),
+        _ => return Err(ModelSelectionError),
     };
     if mode == Some("next-default")
         && !input
@@ -130,6 +134,182 @@ fn choose<'a>(args: &'a str, input: &'a str) -> Result<Option<Model<'a>>, ()> {
         &blocked,
         mode == Some("first-catalog"),
     ))
+}
+
+/// Selects one model and returns the host-facing provider/id/variant reference.
+pub fn choose_reference(args: &str, input: &str) -> Result<Option<String>, ModelSelectionError> {
+    choose(args, input).map(|model| {
+        model.map(|model| {
+            let mut reference = format!("{}/{}", model.provider, model.id);
+            if let Some(variant) = model.variant {
+                reference.push('#');
+                reference.push_str(variant);
+            }
+            reference
+        })
+    })
+}
+
+/// Classifies errors that are safe to send to the model fallback policy.
+pub fn classify_fallback(
+    error_type: &str,
+    status: Option<u16>,
+    message: &str,
+    response_body: &str,
+    retry: bool,
+) -> Option<&'static str> {
+    let status = status.unwrap_or_default();
+    if (400..500).contains(&status) && status != 408 && status != 429 {
+        return None;
+    }
+
+    let text = format!("{error_type}\n{message}\n{response_body}").to_ascii_lowercase();
+    let permanent = [
+        "provider.auth",
+        "provider.budget-limit",
+        "provider.content-filter",
+        "provider.unsupported-operation",
+        "permission.rejected",
+        "denied",
+        "not found",
+        "not-found",
+        "not_found",
+        "invalid request",
+        "invalid-request",
+        "invalid_request",
+        "invalid api key",
+        "invalid-api-key",
+        "invalid_api_key",
+        "authentication",
+        "unauthorized",
+        "forbidden",
+        "\"status\":400",
+        "\"status\": 400",
+        "\"status_code\":400",
+        "\"status_code\": 400",
+        "\"statuscode\":400",
+        "\"statuscode\": 400",
+        "\"status\":401",
+        "\"status\": 401",
+        "\"status_code\":401",
+        "\"status_code\": 401",
+        "\"statuscode\":401",
+        "\"statuscode\": 401",
+        "\"status\":403",
+        "\"status\": 403",
+        "\"status_code\":403",
+        "\"status_code\": 403",
+        "\"statuscode\":403",
+        "\"statuscode\": 403",
+        "\"status\":404",
+        "\"status\": 404",
+        "\"status_code\":404",
+        "\"status_code\": 404",
+        "\"statuscode\":404",
+        "\"statuscode\": 404",
+        "\"status\":422",
+        "\"status\": 422",
+        "\"status_code\":422",
+        "\"status_code\": 422",
+        "\"statuscode\":422",
+        "\"statuscode\": 422",
+    ];
+    if permanent.iter().any(|needle| text.contains(needle)) {
+        return None;
+    }
+
+    if matches!(
+        error_type,
+        "provider.rate-limit"
+            | "provider.quota"
+            | "provider.free-limit"
+            | "provider.go-limit"
+            | "provider.chatgpt-limit"
+            | "provider.chatgpt-workspace-limit"
+            | "provider.model-budget-limit"
+    ) {
+        return Some(match error_type {
+            "provider.rate-limit" => "provider.rate-limit",
+            "provider.quota" => "provider.quota",
+            "provider.free-limit" => "provider.free-limit",
+            "provider.go-limit" => "provider.go-limit",
+            "provider.chatgpt-limit" => "provider.chatgpt-limit",
+            "provider.chatgpt-workspace-limit" => "provider.chatgpt-workspace-limit",
+            "provider.model-budget-limit" => "provider.model-budget-limit",
+            _ => unreachable!(),
+        });
+    }
+    if [
+        "insufficient quota",
+        "insufficient_quota",
+        "quota exceeded",
+        "quota_exceeded",
+        "quota exhausted",
+        "quota_exhausted",
+        "usage limit",
+        "usage_limit",
+        "out of usage",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+    {
+        return Some("provider.quota");
+    }
+    if status == 429
+        || [
+            "\"status\":429",
+            "\"status\": 429",
+            "\"status_code\":429",
+            "\"status_code\": 429",
+            "\"statuscode\":429",
+            "\"statuscode\": 429",
+            "rate-limit",
+            "rate limit",
+            "too many requests",
+            "resource_exhausted",
+            "resource-exhausted",
+            "resource exhausted",
+            "capacity_limit",
+            "capacity limit",
+        ]
+        .iter()
+        .any(|needle| text.contains(needle))
+    {
+        return Some("provider.rate-limit");
+    }
+    if !retry
+        && matches!(
+            error_type,
+            "provider.transport" | "provider.internal" | "provider.timeout" | "provider.no-route"
+        )
+    {
+        return Some(match error_type {
+            "provider.transport" => "provider.transport",
+            "provider.internal" => "provider.internal",
+            "provider.timeout" => "provider.timeout",
+            "provider.no-route" => "provider.no-route",
+            _ => unreachable!(),
+        });
+    }
+    None
+}
+
+/// Returns the cooldown used for a classified fallback error.
+pub fn fallback_cooldown_ms(error: &str, retry_after_ms: u64) -> u64 {
+    if retry_after_ms > 0 {
+        return retry_after_ms;
+    }
+    match error {
+        "provider.rate-limit" => 30_000,
+        "provider.internal" => 20_000,
+        "provider.quota"
+        | "provider.free-limit"
+        | "provider.go-limit"
+        | "provider.chatgpt-limit"
+        | "provider.chatgpt-workspace-limit"
+        | "provider.model-budget-limit" => 30 * 60_000,
+        _ => 5 * 60_000,
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -226,7 +406,10 @@ mod tests {
         let input = "omp/@slow\nopenai-codex/sol:high\n\nomp\t@slow\thigh\nopenai\tsol\thigh";
         assert_eq!(choose("first", input), Ok(Model::parse("omp/@slow", '#')));
         let effort = "omp/@slow:high\n\nomp\t@slow\thigh";
-        assert_eq!(choose("first", effort), Ok(Model::parse("omp/@slow#high", '#')));
+        assert_eq!(
+            choose("first", effort),
+            Ok(Model::parse("omp/@slow#high", '#'))
+        );
         assert_eq!(
             choose("next\nomp/@slow\nprovider.rate-limit", input),
             Ok(Model::parse("openai/sol#high", '#'))
@@ -321,12 +504,8 @@ mod tests {
             Ok(Model::parse("openai/primary#high", '#'))
         );
         assert_eq!(
-            choose(
-                "next\nopenai/primary#high\nprovider.rate-limit",
-                role_chain
-            ),
+            choose("next\nopenai/primary#high\nprovider.rate-limit", role_chain),
             Ok(Model::parse("openai/backup#medium", '#'))
         );
     }
-
 }

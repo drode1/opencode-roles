@@ -4,7 +4,9 @@
 
 - Каталог OpenCode Desktop-плагина - `plugins/roles/`. `plugin.toml` задаёт его ID, версию, контракт и stores. Версия должна совпадать с `package.json`.
 - `init.js` регистрирует оконные команды и панель. `settings-panel.js` редактирует сохранённую конфигурацию, `role-settings.js` проверяет её и разрешает связанные роли.
-- Сервер в `src/` собирается через Bun и Cargo в `dist/server.mjs` и `dist/roles.wasm`. Сохраняй контракт options, роли и fallback.
+- Сервер в `src/` собирается через Bun в `dist/server.mjs`, а Rust runtime — в packaged `dist/sidecar/<platform>-<arch>/opencode-roles-sidecar`. Сохраняй контракт options, роли и fallback.
+- `src/sidecar.ts` — тонкий host adapter: он запускает Rust sidecar по line-oriented `v1` stdio RPC. Выбор моделей, классификация ошибок и cooldown policy должны оставаться в Rust.
+- Текущий переход касается server/runtime. Desktop UI в `plugins/roles/` не меняй без согласования и локальной проверки UI.
 
 ## Контракт OpenCode
 

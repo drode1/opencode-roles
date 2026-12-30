@@ -6,16 +6,22 @@ mock.module("@opencode/plugin/rpc", () => ({ Rpc: { define: (definition: unknown
 type Model = { providerID: string; id: string; variant?: string }
 
 function channel<T>() {
-  const items: T[] = []
+  const items: Array<{ value: T; done: () => void }> = []
   let wake: (() => void) | undefined
   return {
     push(item: T) {
-      items.push(item)
+      const done = Promise.withResolvers<void>()
+      items.push({ value: item, done: done.resolve })
       wake?.()
+      return done.promise
     },
     async *[Symbol.asyncIterator]() {
       while (true) {
-        while (items.length) yield items.shift()!
+        while (items.length) {
+          const item = items.shift()!
+          yield item.value
+          item.done()
+        }
         const next = Promise.withResolvers<void>()
         wake = next.resolve
         await next.promise
@@ -175,23 +181,19 @@ async function retrySession(policy = "cooldown-expiry", fallback = true, role = 
     rpc(method: string, input: unknown) { return handlers[method](input, {}) },
     async brokenEvent() {
       broken.add("ses_other")
-      events.push({ type: "session.execution.succeeded", created: 1, data: { sessionID: "ses_other" } })
-      await new Promise(resolve => setImmediate(resolve))
+      await events.push({ type: "session.execution.succeeded", created: 1, data: { sessionID: "ses_other" } })
     },
     async step(created: number) {
-      events.push({ type: "session.step.started", created, location: { directory: "/work" }, data: { sessionID, model: session.model } })
-      await new Promise(resolve => setImmediate(resolve))
+      await events.push({ type: "session.step.started", created, location: { directory: "/work" }, data: { sessionID, model: session.model } })
     },
     async succeeded(created: number) {
       session.outcome = "succeeded"
       session.time.idle = 3
-      events.push({ type: "session.execution.succeeded", created, data: { sessionID } })
-      await new Promise(resolve => setImmediate(resolve))
+      await events.push({ type: "session.execution.succeeded", created, data: { sessionID } })
     },
     async failed(created: number, error: unknown, model?: Model) {
       session.outcome = "failed"
-      events.push({ type: "session.execution.failed", created, data: { sessionID, error, model } })
-      await new Promise(resolve => setImmediate(resolve))
+      await events.push({ type: "session.execution.failed", created, data: { sessionID, error, model } })
     },
     async retry(error: unknown, model = session.model) {
       const event = { sessionID, agent, model, error, attempt: 2, decision: { retry: true, delay: 285000 } }

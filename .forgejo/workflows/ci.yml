@@ -16,15 +16,14 @@ jobs:
     container:
       image: rust:1.100.1-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd
     env:
-      RUSTUP_TOOLCHAIN: "1.100.1"
-      RUSTUP_AUTO_INSTALL: "0"
+      RUSTUP_TOOLCHAIN: '1.100.1'
+      RUSTUP_AUTO_INSTALL: '0'
     steps:
-      - name: Add WASM target to the installed Rust toolchain
+      - name: Verify the installed Rust toolchain
         run: |
           set -euo pipefail
           rustup toolchain list | cut -d ' ' -f1 | grep -Fx "$RUSTUP_TOOLCHAIN-$(uname -m)-unknown-linux-gnu"
           test "$(rustc --version | cut -d ' ' -f2)" = "$RUSTUP_TOOLCHAIN"
-          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" wasm32-unknown-unknown
       - name: Install verified Node.js before checkout
         run: |
           set -euo pipefail
@@ -57,25 +56,21 @@ jobs:
     name: Release
     needs: validate
     if: >-
-      github.server_url != 'https://github.com' &&
-      github.event_name == 'push' &&
-      github.ref == 'refs/heads/main' &&
-      !contains(github.event.head_commit.message, '[skip ci]')
+      github.server_url != 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[skip ci]')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     container:
       image: rust:1.100.1-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd
     env:
-      RUSTUP_TOOLCHAIN: "1.100.1"
-      RUSTUP_AUTO_INSTALL: "0"
+      RUSTUP_TOOLCHAIN: '1.100.1'
+      RUSTUP_AUTO_INSTALL: '0'
     steps:
-      - name: Add WASM target to the installed Rust toolchain
+      - name: Verify the installed Rust toolchain
         run: |
           set -euo pipefail
           rustup toolchain list | cut -d ' ' -f1 | grep -Fx "$RUSTUP_TOOLCHAIN-$(uname -m)-unknown-linux-gnu"
           test "$(rustc --version | cut -d ' ' -f2)" = "$RUSTUP_TOOLCHAIN"
-          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" wasm32-unknown-unknown
       - name: Install verified Node.js before checkout
         run: |
           set -euo pipefail

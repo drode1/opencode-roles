@@ -22,6 +22,10 @@ A server-side roles plugin for OpenCode, used by OpenCode. It can:
 
 A chain item is written as `provider/model:effort`. A provider model whose id itself starts with `@` (for example the OMP role `omp/@slow` from `opencode-omp-acp`) is allowed too, also with effort: `omp/@slow:high`. Ids like `provider/model@tag` without `#` are still rejected.
 
+### Runtime architecture
+
+The package keeps the OpenCode plugin contract in a small JavaScript adapter and runs model selection, fallback classification and cooldown calculation in the packaged Rust sidecar. The adapter starts `dist/sidecar/<platform>-<arch>/opencode-roles-sidecar` over the line-oriented `v1` stdio RPC. Set `OPENCODE_ROLES_SIDECAR` only for local development or diagnostics. The current migration covers the server/runtime path; the existing Desktop editor UI remains unchanged until a UI change is agreed and verified locally.
+
 ### Markdown agent role aliases
 
 Roles reads top-level Markdown agent files from these locations:
@@ -116,7 +120,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` validates the editor and server. Building `dist/server.mjs` and `dist/roles.wasm` requires Bun and the pinned Rust toolchain with `wasm32-unknown-unknown`.
+`npm run check` validates the editor, server and Rust sidecar. `npm run bundle` writes `dist/server.mjs` and the platform-specific sidecar under `dist/sidecar/` using Bun and the pinned Rust toolchain. The package must include the sidecar for every platform it supports.
 
 ## License
 

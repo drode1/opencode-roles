@@ -97,7 +97,6 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -f rust-toolchain.toml ]]; then
-            rustup target add wasm32-unknown-unknown
             if [[ -f Cargo.lock ]]; then cargo fetch --locked; fi
           fi
           if [[ -f package-lock.json ]]; then npm ci; fi
