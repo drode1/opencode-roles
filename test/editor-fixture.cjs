@@ -1,10 +1,9 @@
 const assert=require("node:assert/strict")
 const {setImmediate}=require("node:timers")
-const load=require
-const {createRoleEditor}=load("../plugins/roles/settings-panel.js")
+const {loadGui}=require("./gui-module.mjs")
 
 function fixture(locale) {
- const tr=load(`../plugins/roles/locales/${locale}.json`)
+ const tr=require(`../plugins/roles/locales/${locale}.json`)
  const store={revision:"r1",agentRoles:{build:"root"},entries:[
   {name:"root",models:["p/a:low","p/b","p/c"]},{name:"other",models:["p/b"]},{name:"leaf",source:"other"}]}
  const requests=[]
@@ -36,7 +35,8 @@ function fixture(locale) {
  const ui={}
  for(const type of ["row","col","button","iconButton","dragItem","dropZone","field","select"]) ui[type]=(props,children=[])=>({...props,type,children})
  ui.text=(text,p)=>({...p,text})
- const render=createRoleEditor(ctx,ui,()=>{})
+ const {createRoleEditor}=loadGui("settings-panel",{"@opencode/ui":ui})
+ const render=createRoleEditor(ctx,()=>{})
  const flatten=(item)=>item?[item,...(item.children||[]).flatMap(flatten)]:[]
  const nodes=()=>flatten(render({Handler:(f)=>f}))
  const press=(text)=>nodes().find(n=>n.text===text && n.onPress && !n.disabled).onPress()

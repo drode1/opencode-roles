@@ -24,7 +24,7 @@ A chain item is written as `provider/model:effort`. A provider model whose id it
 
 ### Runtime architecture
 
-The package keeps the OpenCode plugin contract in a small JavaScript adapter and runs model selection, fallback classification and cooldown calculation in the packaged Rust sidecar. The adapter starts `dist/sidecar/<platform>-<arch>/opencode-roles-sidecar` over the line-oriented `v1` stdio RPC. Set `OPENCODE_ROLES_SIDECAR` only for local development or diagnostics. The current migration covers the server/runtime path; the existing Desktop editor UI remains unchanged until a UI change is agreed and verified locally.
+The package keeps the OpenCode plugin contract in a small JavaScript adapter and runs model selection, fallback classification and cooldown calculation in the packaged Rust sidecar. The adapter starts `dist/sidecar/<platform>-<arch>/opencode-roles-sidecar` over the line-oriented `v1` stdio RPC. Set `OPENCODE_ROLES_SIDECAR` only for local development or diagnostics. The Desktop editor in `plugins/roles` is written in TSX for Psychoscript, OpenCode Desktop's JavaScript engine: the app reads the sources as they are, so nothing is built.
 
 ### Markdown agent role aliases
 
@@ -64,7 +64,7 @@ Put an exact tag into `plugins` in `opencode.json` using SSH:
 
 ## OpenCode Desktop
 
-The package exports both `./server` and `./gui-experimental`. Install and update the plugin from the versioned `git+ssh://` package entry in `opencode.json`; the same entry loads the Desktop editor. Skip manual panel installation if the editor is already loaded from Git.
+The package exports both `./server` and `./gui-experimental`. The editor targets GUI contract 1.23, which OpenCode Desktop has since 2.6.7. Install and update the plugin from the versioned `git+ssh://` package entry in `opencode.json`; the same entry loads the Desktop editor. Skip manual panel installation if the editor is already loaded from Git.
 
 Restart OpenCode after changing the versioned ref. On first start allow the plugin in **Settings → Extensions → Plugins** if OpenCode shows `Waiting for your OK`.
 

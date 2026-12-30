@@ -1,13 +1,9 @@
 const {test}=require("node:test")
 const assert=require("node:assert/strict")
-const {readFileSync}=require("node:fs")
-const {createRequire}=require("node:module")
-const {runInNewContext}=require("node:vm")
-const entry=require.resolve("../plugins/roles/init.js")
-const local=createRequire(entry)
+const {loadGui}=require("./gui-module.mjs")
 
 function launch(choice,change=false){
- const calls=[],commands={},pages=[],mod={}
+ const calls=[],commands={},pages=[]
  let session={id:"ses_a",serverId:"local",directory:"/project"}
  const services={
   Server:{RequestAsync:(method,path,body,opts)=>{
@@ -23,8 +19,8 @@ function launch(choice,change=false){
   Sessions:{Routed:()=>session},Layout:{OpenSettings:id=>calls.push(id)},
   I18n:{T:key=>key},
  }
- runInNewContext(readFileSync(entry,"utf8"),{module:mod,require:key=>key==="@opencode/plugin"?{defineWindow:f=>f}:key==="@opencode/ui"?{}:local(key),encodeURIComponent})
- mod.exports({Disposing:{Connect(){}},GetService:k=>{assert.ok(services[k],k);return services[k]},
+ const setup=loadGui("init",{"@opencode/plugin":{defineWindow:f=>f}})
+ setup({Disposing:{Connect(){}},GetService:k=>{assert.ok(services[k],k);return services[k]},
   CreateEditor:()=>({}),AddCommand:c=>commands[c.slash.name]=c.run,
   AddSettingsPage:p=>{pages.push(p);return {Refresh(){}}}})
  return {commands,calls,pages}

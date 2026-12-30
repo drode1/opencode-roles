@@ -2,7 +2,8 @@ const {test}=require("node:test")
 const assert=require("node:assert/strict")
 const {setImmediate}=require("node:timers")
 const {fixture}=require("./editor-fixture.cjs")
-const {reaches}=require("../plugins/roles/settings-panel.js")
+const {loadGui}=require("./gui-module.mjs")
+const {reaches}=loadGui("settings-panel")
 for(const locale of ["ru","en"]){
  test(locale+": grips, effort, name creation, custom model and exclusive links",async()=>{
   const {tr,nodes,press,search,open,save,read,menu}=fixture(locale)
