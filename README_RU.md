@@ -56,31 +56,19 @@ role: "@implement"
 
 Замените старую запись `opencode-roles-server` в `opencode.json`, сохраните `options` и обновите утилиту из того же тега.
 
-Указывайте в `plugins` файла `opencode.json` точный тег:
+Указывайте в `plugins` файла `opencode.json` точный тег по SSH:
 
 ```json
-"git+https://github.com/drode1/opencode-roles.git#vX.Y.Z"
+"git+ssh://git@github.com/drode1/opencode-roles.git#vX.Y.Z"
 ```
 
 ## OpenCode Desktop
 
-Сервер `./server` и редактор `./gui-experimental` входят в один пакет. Если редактор уже загружен из Git, пропустите ручную установку панели.
+Пакет экспортирует `./server` и `./gui-experimental`. Устанавливайте и обновляйте плагин через версионированную запись `git+ssh://` в `opencode.json`; эта же запись загружает редактор Desktop. Пропустите ручную установку панели, если редактор уже загружен из Git.
 
-Плагин поставляется исходным каталогом `plugins/roles` в неизменяемом release tag `vX.Y.Z`. Скачайте `roles-opencode-plugin-vX.Y.Z.zip` из [Releases](https://github.com/drode1/opencode-roles/releases) или получите точную версию:
+После изменения версии в ссылке перезапустите OpenCode. При первом запуске разрешите плагин в **Settings → Extensions → Plugins**, если OpenCode показывает `Waiting for your OK`.
 
-```sh
-git clone --branch vX.Y.Z --depth 1 https://github.com/drode1/opencode-roles.git opencode-roles-vX.Y.Z
-```
-
-Закройте OpenCode, сохраните текущий каталог `<data>/plugins/roles` для отката и замените его каталогом `plugins/roles` из выпуска. На macOS `<data>` — `~/Library/Application Support/opencode`. При первом запуске разрешите плагин в **Settings → Extensions → Plugins**, если OpenCode показывает `Waiting for your OK`.
-
-Для проверки без установки запустите из корня репозитория:
-
-```sh
-opencode-desktop --plugin-dir "$PWD/plugins/roles"
-```
-
-Это проверяет загрузку из указанного каталога, но не подтверждает штатный trust установленного плагина.
+Не клонируйте и не копируйте файлы плагина вручную, не устанавливайте через `opencode-desktop --plugin-dir` и не удаляйте каталоги плагина для обновления.
 
 Установите утилиту из того же тега в каталог из PATH приложения:
 
@@ -89,6 +77,20 @@ install -m 700 scripts/server_roles.py "$HOME/.local/bin/opencode-roles-config"
 ```
 
 Подтвердите разрешения `process` для запуска утилиты и `server-write` для обращения к Roles Server.
+
+## Откат
+
+Для отката укажите в той же записи плагина `git+ssh://` в `opencode.json` ранее опубликованный тег и перезапустите OpenCode:
+
+```json
+"git+ssh://git@github.com/drode1/opencode-roles.git#v1.0.9"
+```
+
+Откат идёт через тот же Git-пакет и версию по тегу, без ручного клонирования, без `opencode-desktop --plugin-dir` и без удаления каталогов плагина через `rm -rf`. Посмотреть опубликованные теги без клонирования репозитория:
+
+```sh
+git ls-remote --tags git@github.com:drode1/opencode-roles.git 'refs/tags/v*'
+```
 
 ## Настройки
 

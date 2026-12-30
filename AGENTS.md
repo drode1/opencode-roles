@@ -28,5 +28,5 @@
 
 - `npm run check` - единая локальная и CI-проверка. Тесты должны вызывать реализацию плагина и проверять наблюдаемое поведение.
 - `scripts/build.sh` проверяет манифест и синтаксис, а в режиме `--typecheck` проверяет код по закреплённым декларациям OpenCode. `scripts/build-server.sh` собирает сервер из того же тега.
-- Поставкой служит исходный каталог `plugins/roles` из release tag `vX.Y.Z`. Для OpenCode Desktop копируй каталог из точного тега в `<data>/plugins/roles` и проверяй активацию плагина в настройках OpenCode.
+- Поставкой служит release tag `vX.Y.Z` (исходный каталог `plugins/roles` в нём). OpenCode подключает плагин из Git-пакета по `git+ssh` с точным тегом; не копируй каталог вручную, не используй `opencode-desktop --plugin-dir` и не удаляй каталоги плагина. Откат — смена тега в той же записи `package` в `opencode.json`.
 - Сборка называется `bundle`. Не добавляй в `package.json` скрипты `build`, `prepare`, `prepack`, `install`, `preinstall`, `postinstall`: при установке из Git npm тогда запускает вложенный `npm install`, а OpenCode его не выполняет и не загружает плагин.

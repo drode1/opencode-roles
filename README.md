@@ -56,31 +56,19 @@ Keep only built-in OpenCode agents, such as `build`, `plan`, `explore` and `summ
 
 Replace the old `opencode-roles-server` entry in `opencode.json`, keep its `options` and update the helper from the same tag.
 
-Put an exact tag into `plugins` in `opencode.json`:
+Put an exact tag into `plugins` in `opencode.json` using SSH:
 
 ```json
-"git+https://github.com/drode1/opencode-roles.git#vX.Y.Z"
+"git+ssh://git@github.com/drode1/opencode-roles.git#vX.Y.Z"
 ```
 
 ## OpenCode Desktop
 
-The package exports both `./server` and `./gui-experimental`. Skip manual panel installation if the editor is already loaded from Git.
+The package exports both `./server` and `./gui-experimental`. Install and update the plugin from the versioned `git+ssh://` package entry in `opencode.json`; the same entry loads the Desktop editor. Skip manual panel installation if the editor is already loaded from Git.
 
-The plugin ships as the source directory `plugins/roles` in an immutable release tag `vX.Y.Z`. Download `roles-opencode-plugin-vX.Y.Z.zip` from [Releases](https://github.com/drode1/opencode-roles/releases), or clone the exact version:
+Restart OpenCode after changing the versioned ref. On first start allow the plugin in **Settings → Extensions → Plugins** if OpenCode shows `Waiting for your OK`.
 
-```sh
-git clone --branch vX.Y.Z --depth 1 https://github.com/drode1/opencode-roles.git opencode-roles-vX.Y.Z
-```
-
-Close OpenCode, keep your current `<data>/plugins/roles` for rollback and replace it with `plugins/roles` from the release. On macOS `<data>` is `~/Library/Application Support/opencode`. On first start allow the plugin in **Settings → Extensions → Plugins** if OpenCode shows `Waiting for your OK`.
-
-To try it without installing, from the repository root:
-
-```sh
-opencode-desktop --plugin-dir "$PWD/plugins/roles"
-```
-
-This checks loading from the given directory but not the regular trust of an installed plugin.
+Do not clone or copy plugin files manually, do not install with `opencode-desktop --plugin-dir`, and do not remove plugin directories to upgrade.
 
 Install the helper from the same tag into a directory on the app's `PATH`:
 
@@ -89,6 +77,20 @@ install -m 700 scripts/server_roles.py "$HOME/.local/bin/opencode-roles-config"
 ```
 
 Grant the `process` permission (to run the helper) and `server-write` (to talk to Roles Server).
+
+## Rollback
+
+To roll back, change the versioned tag in the same `git+ssh://` plugin entry in `opencode.json` to a previously published tag, then restart OpenCode:
+
+```json
+"git+ssh://git@github.com/drode1/opencode-roles.git#v1.0.9"
+```
+
+Rollback uses the same Git package and versioned ref, so there is no manual cloning, no `opencode-desktop --plugin-dir`, and no `rm -rf` plugin deletion. To list published tags without cloning the repository:
+
+```sh
+git ls-remote --tags git@github.com:drode1/opencode-roles.git 'refs/tags/v*'
+```
 
 ## Settings
 
