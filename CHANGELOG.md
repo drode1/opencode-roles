@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Выпуск v1.0.10: PATCH - сохранил legacy PsychoScript UI и host-контракт, перенёс серверную логику в упакованный Rust sidecar.
+
 - Убрал встроенную ротацию аккаунтов Codex из Roles. При установленном `opencode-subscription-fallback` смена аккаунта выполняется через общий контракт до перехода Roles на другую модель.
 
 - Добавил привязку агента к роли из Markdown frontmatter в проектных и глобальных каталогах `.agents`.
