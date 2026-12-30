@@ -240,18 +240,14 @@ pub fn classify_fallback(
         });
     }
     if [
-        "insufficient quota",
-        "insufficient_quota",
-        "quota exceeded",
-        "quota_exceeded",
-        "quota exhausted",
-        "quota_exhausted",
-        "usage limit",
-        "usage_limit",
-        "out of usage",
+        ["insufficient", "quota"],
+        ["quota", "exceeded"],
+        ["quota", "exhausted"],
+        ["usage", "limit"],
     ]
     .iter()
-    .any(|needle| text.contains(needle))
+    .any(|words| contains_pair(&text, words))
+        || text.contains("out of usage")
     {
         return Some("provider.quota");
     }
@@ -263,17 +259,17 @@ pub fn classify_fallback(
             "\"status_code\": 429",
             "\"statuscode\":429",
             "\"statuscode\": 429",
-            "rate-limit",
-            "rate limit",
             "too many requests",
-            "resource_exhausted",
-            "resource-exhausted",
-            "resource exhausted",
-            "capacity_limit",
-            "capacity limit",
         ]
         .iter()
         .any(|needle| text.contains(needle))
+        || [
+            ["rate", "limit"],
+            ["resource", "exhausted"],
+            ["capacity", "limit"],
+        ]
+        .iter()
+        .any(|words| contains_pair(&text, words))
     {
         return Some("provider.rate-limit");
     }
@@ -292,6 +288,17 @@ pub fn classify_fallback(
         });
     }
     None
+}
+
+/// Finds two words written together or with one separator: providers send `rate_limit_error`,
+/// `RateLimitError` and `rate limit` for the same limit.
+fn contains_pair(text: &str, [first, second]: &[&str; 2]) -> bool {
+    text.match_indices(first).any(|(index, _)| {
+        let rest = &text[index + first.len()..];
+        rest.strip_prefix(['-', '_', ' '])
+            .unwrap_or(rest)
+            .starts_with(second)
+    })
 }
 
 /// Returns the cooldown used for a classified fallback error.
@@ -461,6 +468,29 @@ mod tests {
             select(CHAIN, Model::parse("openai/sol#high", '#'), &blocked, false),
             Model::parse("opencode-go/flash#max", '#'),
         );
+    }
+
+    #[test]
+    fn limits_are_recognised_in_every_spelling() {
+        for name in [
+            "rate_limit_error",
+            "rate_limit_exceeded",
+            "RateLimitError",
+            "rate limit",
+        ] {
+            assert_eq!(
+                classify_fallback("provider.unknown", None, name, "", false),
+                Some("provider.rate-limit"),
+                "{name}"
+            );
+        }
+        for name in ["quota-exceeded", "insufficient_quota", "usage limit"] {
+            assert_eq!(
+                classify_fallback("provider.unknown", None, name, "", false),
+                Some("provider.quota"),
+                "{name}"
+            );
+        }
     }
 
     #[test]

@@ -30,3 +30,7 @@
 - `scripts/build.sh` проверяет манифест и синтаксис, а в режиме `--typecheck` проверяет код по закреплённым декларациям OpenCode. `scripts/build-server.sh` собирает сервер из того же тега.
 - Поставкой служит release tag `vX.Y.Z` (исходный каталог `plugins/roles` в нём). OpenCode подключает плагин из Git-пакета по `git+ssh` с точным тегом; не копируй каталог вручную, не используй `opencode-desktop --plugin-dir` и не удаляй каталоги плагина. Откат — смена тега в той же записи `package` в `opencode.json`.
 - Сборка называется `bundle`. Не добавляй в `package.json` скрипты `build`, `prepare`, `prepack`, `install`, `preinstall`, `postinstall`: при установке из Git npm тогда запускает вложенный `npm install`, а OpenCode его не выполняет и не загружает плагин.
+
+## Sidecar в теге
+
+OpenCode ставит плагин из Git без сборки, поэтому тег должен содержать `dist/sidecar/darwin-arm64` и `dist/sidecar/linux-x64`. После любой правки в `src/*.rs` или `Cargo.*` запустите на Mac `node .deploy/tag-sidecars.mjs build` и закоммитьте подготовленные файлы. Выпуск останавливается на `node .deploy/tag-sidecars.mjs check`, если файла нет или он старше исходников Rust.
