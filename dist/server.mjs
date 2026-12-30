@@ -590,6 +590,7 @@ import { dirname, join as join2 } from "path";
 import { fileURLToPath } from "url";
 import { createInterface } from "readline";
 var PROTOCOL = "v1";
+var REQUEST_LIMIT_MS = 5000;
 var selectedSidecar;
 var client;
 function executableName() {
@@ -642,7 +643,11 @@ class SidecarClient {
     this.child.stderr.setEncoding("utf8").on("data", (text) => {
       this.errorText = (this.errorText + text).slice(-2048);
     });
-    this.child.on("error", (error) => this.fail(error));
+    this.child.stdin.on("error", () => {});
+    this.child.on("error", (error) => {
+      this.dead = true;
+      this.fail(error);
+    });
     this.child.on("exit", (code, signal) => {
       this.dead = true;
       this.fail(new Error(this.errorText || `Roles sidecar exited (${code ?? signal ?? "unknown"})`));
@@ -652,6 +657,7 @@ class SidecarClient {
     const pending = this.pending;
     if (!pending)
       return;
+    clearTimeout(pending.timer);
     this.pending = undefined;
     try {
       const parts = line.split("\t");
@@ -677,6 +683,7 @@ class SidecarClient {
   fail(error) {
     const pending = this.pending;
     this.pending = undefined;
+    clearTimeout(pending?.timer);
     pending?.reject(error);
   }
   call(command, fields) {
@@ -691,26 +698,22 @@ class SidecarClient {
     const request = [PROTOCOL, command, ...fields].join("\t") + `
 `;
     return new Promise((resolve, reject) => {
-      this.pending = { command, resolve, reject };
-      try {
-        this.child.stdin.write(request);
-      } catch (error) {
-        this.pending = undefined;
-        reject(error);
-      }
+      const timer = setTimeout(() => this.close(new Error(`Roles sidecar did not answer ${command} in time`)), REQUEST_LIMIT_MS);
+      this.pending = { command, timer, resolve, reject };
+      this.child.stdin.write(request);
     });
   }
-  close() {
+  close(reason = new Error("Roles sidecar closed")) {
     if (this.dead)
       return;
     this.dead = true;
-    this.fail(new Error("Roles sidecar closed"));
+    this.fail(reason);
     this.lines.close();
     this.child.kill();
   }
 }
 function ensureClient() {
-  if (!client)
+  if (!client || client.dead)
     client = new SidecarClient(resolveSidecarPath());
   return client;
 }
