@@ -1,4 +1,4 @@
-# Roles for OpenCode Dev
+# Roles for OpenCode
 
 <p align="center">
   <a href="README.md">English</a> |
@@ -7,11 +7,17 @@
 
 > **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project or Anomaly.
 
-A OpenCode Desktop plugin with a roles editor. Open it with `/roles` or **Settings → Roles**. Each card holds a model chain and the agent bindings. Fleet uses the same roles to assign workers.
+An OpenCode plugin with server roles and a roles editor for OpenCode Desktop. Open it with `/roles` or **Settings → Roles**. Each card holds a model chain and the agent bindings. Fleet uses the same roles to assign workers.
+
+## Requirements
+
+- **Editor:** OpenCode Desktop 2.6.7 or newer (GUI contract 1.23) and the `opencode-roles-config` helper, which runs on the system `/usr/bin/python3`.
+- **Roles on the server:** OpenCode 2.x on macOS with Apple silicon or on Linux x64. The release tag holds the Rust sidecar for these two platforms.
+- **Development:** see [Checks](#checks).
 
 ## Server
 
-A server-side roles plugin for OpenCode, used by OpenCode. It can:
+The server part can:
 
 - pick a role with `/role <name>`;
 - apply `agentRoles` to named agents automatically;
@@ -64,7 +70,7 @@ Put an exact tag into `plugins` in `opencode.json` using SSH:
 
 ## OpenCode Desktop
 
-The package exports both `./server` and `./gui-experimental`. The editor targets GUI contract 1.23, which OpenCode Desktop has since 2.6.7. Install and update the plugin from the versioned `git+ssh://` package entry in `opencode.json`; the same entry loads the Desktop editor. Skip manual panel installation if the editor is already loaded from Git.
+The package exports both `./server` and `./gui-experimental`. Install and update the plugin from the versioned `git+ssh://` package entry in `opencode.json`; the same entry loads the Desktop editor. Skip manual panel installation if the editor is already loaded from Git.
 
 Restart OpenCode after changing the versioned ref. On first start allow the plugin in **Settings → Extensions → Plugins** if OpenCode shows `Waiting for your OK`.
 
@@ -83,7 +89,7 @@ Grant the `process` permission (to run the helper) and `server-write` (to talk t
 To roll back, change the versioned tag in the same `git+ssh://` plugin entry in `opencode.json` to a previously published tag, then restart OpenCode:
 
 ```json
-"git+ssh://git@github.com/drode1/opencode-roles.git#v1.0.9"
+"git+ssh://git@github.com/drode1/opencode-roles.git#v1.0.11"
 ```
 
 Rollback uses the same Git package and versioned ref, so there is no manual cloning, no `opencode-desktop --plugin-dir`, and no `rm -rf` plugin deletion. To list published tags without cloning the repository:
@@ -95,7 +101,7 @@ git ls-remote --tags git@github.com:drode1/opencode-roles.git 'refs/tags/v*'
 ## Settings
 
 - Global settings need a local Roles Server. The helper checks the revision of `~/.config/opencode/opencode.json`, keeps the previous version next to it in `.roles-server-backup` and updates `roles`, `agentRoles` and `fleetRoleLinks`. Desktop storage keeps no separate copy.
-- Drag models by the equals sign to change the fallback order. Choosing another role instead of models replaces the whole chain. Cyclic links are not allowed.
+- Drag a role, a model or an agent by the `=` handle on its left to reorder it. The order of the models is the fallback order, and the effort of each model is picked in the list on its right. Choosing another role instead of models replaces the whole chain. Cyclic links are not allowed.
 - After saving, the editor compares the chains with Roles Server. If the server has not applied the settings yet, reload the roles before editing again.
 - `/role` sets or clears the role of the current chat on its server.
 
