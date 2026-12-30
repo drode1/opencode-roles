@@ -35,11 +35,12 @@ function fixture(locale) {
  const ui={}
  for(const type of ["row","col","button","iconButton","dragItem","dropZone","field","select"]) ui[type]=(props,children=[])=>({...props,type,children})
  ui.text=(text,p)=>({...p,text})
+ ui.icon=(icon,p)=>({...p,type:"icon",icon})
  const {createRoleEditor}=loadGui("settings-panel",{"@opencode/ui":ui})
  const render=createRoleEditor(ctx,()=>{})
  const flatten=(item)=>item?[item,...(item.children||[]).flatMap(flatten)]:[]
  const nodes=()=>flatten(render({Handler:(f)=>f}))
- const press=(text)=>nodes().find(n=>n.text===text && n.onPress && !n.disabled).onPress()
+ const press=(text)=>nodes().find(n=>(n.text===text || n.label===text) && n.onPress && !n.disabled).onPress()
  const search=(name)=>nodes().find(n=>n.label===tr["editor.search"]+" · "+name).editor
  const tick=()=>new Promise(r=>setImmediate(r))
  return {tr,press,nodes,search,menu,requests,read:()=>saved,open:async()=>{nodes();await tick()},save:async()=>{press(tr["editor.save"]);await tick()}}

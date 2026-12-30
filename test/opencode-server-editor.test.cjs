@@ -12,9 +12,11 @@ for(const locale of ["ru","en"]){
   const grip=drops[0].children[0].children[0]
   assert.equal(grip.type,"dragItem")
   assert.equal(grip.children[0].text,"=")
-  assert.ok(nodes().some(n=>n.type==="iconButton" && n.icon==="chevron-down" && n.label.endsWith(" dropdown")))
+  const effort=nodes().find(n=>n.menuTrigger)
+  assert.equal(effort.children[1].icon,"chevron-down")
+  assert.equal(nodes().filter(n=>n.icon==="chevron-down" || n.type==="iconButton").length,4)
   drops[2].onDrop({group:"another",data:"0",placement:"after"})
-  assert.equal(nodes().find(n=>n.menuTrigger).text,"low")
+  assert.equal(nodes().find(n=>n.menuTrigger).children[0].text,"low")
   drops[2].onDrop({group:grip.group,data:grip.data,placement:"after"})
   menu.next="effort:high"
   await nodes().find(n=>n.label==="Effort · p/a").onPress()
@@ -29,7 +31,7 @@ for(const locale of ["ru","en"]){
   search("other").Focus()
   press(tr["editor.toRoles"])
   search("other").SetText("leaf")
-  assert.ok(!nodes().some(n=>n.text==="leaf" && n.type==="button"))
+  assert.ok(!nodes().some(n=>n.label==="leaf" && n.role==="button"))
   search("other").SetText("root")
   press("root")
   press(tr["editor.add"])
@@ -58,11 +60,11 @@ test("effort menus anchor to their own model across roles and ignore stale selec
  await second.onPress()
  assert.equal(menu.opened[1].anchorKey,second.key)
  assert.equal(menu.opened[1].side,"bottom")
- assert.equal(triggers()[0].text,"Effort")
+ assert.equal(triggers()[0].children[0].text,"Effort")
  menu.next="effort:"
  await triggers()[1].onPress()
  assert.ok(menu.opened[2].items.find(item=>item.id==="effort:high").checked)
- assert.equal(triggers()[1].text,"Effort")
+ assert.equal(triggers()[1].children[0].text,"Effort")
  menu.next="effort:high"
  const pending=triggers()[0].onPress()
  const drops=nodes().filter(n=>n.type==="dropZone" && n.group==="roles-models")

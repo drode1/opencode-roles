@@ -172,6 +172,33 @@ export function createRoleEditor(ctx: WindowContext, redraw: () => void) {
         })}
       />
     )
+    /** A line of the list under the search field. */
+    const option = (text: string, fn: () => void, help?: string) => (
+      <row
+        key={"option:" + text}
+        role="button"
+        label={text}
+        help={help}
+        w="full"
+        px={8}
+        py={4}
+        radius={5}
+        hover="surface-hover"
+        press="surface-press"
+        focusable={!busy}
+        disabled={busy}
+        onPress={view.Handler(() => {
+          if (busy) return
+          feedback = ""
+          fn()
+          redraw()
+        })}
+      >
+        <text grow={1} minW={0} shrink wrap size={13} weight="medium">
+          {text}
+        </text>
+      </row>
+    )
     if (!started) {
       started = true
       void Promise.resolve().then(() => request(false))
@@ -211,6 +238,7 @@ export function createRoleEditor(ctx: WindowContext, redraw: () => void) {
         !values.includes(query)
       const candidate =
         matches.includes(query) || custom ? query : matches.length === 1 ? matches[0] : undefined
+      const found = [...(custom ? [query] : []), ...matches.slice(0, 7)]
       function add() {
         if (!candidate) return
         if (search.roles) {
@@ -229,6 +257,11 @@ export function createRoleEditor(ctx: WindowContext, redraw: () => void) {
       return (
         <col key={name} w="full" gap={6} pad={10} fill="surface-1" radius={10} border="border-weak">
           <row align="center" gap={5}>
+            <dragItem data={String(index)} group={roleOrderGroup} label={name} disabled={busy}>
+              <text cursor="grab" size={17} px={5} help={tr("editor.move")}>
+                =
+              </text>
+            </dragItem>
             {renaming === entry ? (
               <row grow={1} gap={4}>
                 <field editor={renameField} label={tr("editor.rename")} grow={1} minW={0} disabled={busy} />
@@ -280,11 +313,6 @@ export function createRoleEditor(ctx: WindowContext, redraw: () => void) {
                 </text>
               </row>
             )}
-            <dragItem data={String(index)} group={roleOrderGroup} label={name} disabled={busy}>
-              <text cursor="grab" size={17} px={5} help={tr("editor.move")}>
-                =
-              </text>
-            </dragItem>
             {button(
               "×",
               () => {
@@ -395,29 +423,34 @@ export function createRoleEditor(ctx: WindowContext, redraw: () => void) {
                   <text grow={1} minW={0} shrink wrap size={12}>
                     {base}
                   </text>
-                  <row w={132} gap={0} align="center">
-                    <button
-                      key={anchorKey}
-                      label={effortLabel}
-                      w={104}
-                      grow={1}
-                      minW={0}
-                      text={effort || "Effort"}
-                      size="small"
-                      menuTrigger
-                      disabled={busy}
-                      onPress={view.Handler(chooseEffort)}
-                    />
-                    <iconButton
-                      key={anchorKey + ":chevron"}
-                      label={effortLabel + " dropdown"}
-                      icon="chevron-down"
-                      w={28}
-                      size="small"
-                      menuTrigger
-                      disabled={busy}
-                      onPress={view.Handler(chooseEffort)}
-                    />
+                  <row
+                    key={anchorKey}
+                    role="button"
+                    label={effortLabel}
+                    w={116}
+                    h={24}
+                    pl={10}
+                    pr={6}
+                    gap={4}
+                    align="center"
+                    shrink={false}
+                    radius={6}
+                    fill="surface-2"
+                    border="border-base"
+                    hover="surface-hover"
+                    press="surface-press"
+                    focusable={!busy}
+                    disabled={busy}
+                    opacity={busy ? 0.5 : 1}
+                    menuTrigger
+                    onPress={view.Handler(chooseEffort)}
+                  >
+                    <text grow={1} minW={0} shrink truncate weight="medium" size={13}>
+                      {effort || "Effort"}
+                    </text>
+                    <icon size={14} shrink={false} color="icon-weak">
+                      chevron-down
+                    </icon>
                   </row>
                   {button("×", () => values.splice(i, 1), {
                     label: tr("editor.removeItem"),
@@ -444,31 +477,28 @@ export function createRoleEditor(ctx: WindowContext, redraw: () => void) {
             })}
           </row>
           {activeSearch === name && search.show && (
-            <col gap={3} w="full">
-              {button(
-                tr(search.roles ? "editor.toModels" : "editor.toRoles"),
-                () => {
-                  activeSearch = name
-                  search.roles = !search.roles
-                  search.editor.SetText("")
-                  search.show = true
-                  search.editor.Focus()
-                },
-                { variant: "outline" },
-              )}
+            <col w="full" pad={4} gap={1} radius={8} fill="surface-2" border="border-base">
+              {option(tr(search.roles ? "editor.toModels" : "editor.toRoles"), () => {
+                activeSearch = name
+                search.roles = !search.roles
+                search.editor.SetText("")
+                search.show = true
+                search.editor.Focus()
+              })}
+              {found.length > 0 && <row w="full" h={1} my={3} fill="border-weak" />}
               {!!query && !!entry.source !== search.roles && (
-                <text color="status-warning" size={12} wrap>
+                <text color="status-warning" size={12} px={8} py={2} wrap>
                   {tr("editor.replace")}
                 </text>
               )}
-              {[...(custom ? [query] : []), ...matches.slice(0, 7)].map((id) =>
-                button(
+              {found.map((id) =>
+                option(
                   (!search.roles && !catalog.has(id) ? tr("editor.newModel") + " " : "") + id,
                   () => {
                     search.editor.SetText(id)
                     search.show = false
                   },
-                  { variant: "ghost", help: id },
+                  id,
                 ),
               )}
             </col>

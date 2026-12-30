@@ -37,6 +37,8 @@ test("agents attach as rows without dropdowns and duplicate agents are blocked",
  assert.ok(nodes().some(n=>n.text===tr.roleAgents+" · 1"))
  assert.ok(!nodes().some(n=>n.type==="select"))
  assert.ok(nodes().some(n=>n.type==="dragItem" && n.group==="roles-order" && n.children[0].text==="="))
+ const head=nodes().find(n=>n.type==="row" && n.children[0]?.group==="roles-order")
+ assert.equal(head.children[1].children[0].role,"heading","the grip stands before the name")
  nodes().find(n=>n.label===tr.agentName).editor.SetText("build")
  press(tr.link)
  assert.ok(nodes().some(n=>n.text===tr.duplicateAgent))
