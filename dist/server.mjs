@@ -811,15 +811,10 @@ var catalogWaitMs = 3000;
 var recentMs = 7 * 24 * 60 * 60000;
 var chainText = (chain) => chain.join(`
 `);
-async function selectFromCatalog(ctx, chain, args) {
+async function activeCatalog(ctx) {
   const { data } = await ctx.model.list();
-  const catalog = data.filter((model) => model.enabled && model.status === "active").map((model) => [model.providerID, model.id, ...model.variants.map(({ id }) => id)].join("\t"));
-  return selectModel(args.join(`
-`), `${chain.join(`
-`)}
-
-${catalog.join(`
-`)}`);
+  return data.filter((model) => model.enabled && model.status === "active").map((model) => [model.providerID, model.id, ...model.variants.map(({ id }) => id)].join("\t")).join(`
+`);
 }
 var runtime_default = {
   id: "roles",
@@ -843,12 +838,22 @@ var runtime_default = {
       if (!roleSettings.has(role))
         throw new Error(`opencode-roles: unknown role @${role} for agent ${agent}`);
     }
-    const select = (host, chain, args) => selectFromCatalog(host, chain, args);
-    if (ctx.agent.transform) {
+    async function select(chain, args, catalog) {
+      return selectModel(args.join(`
+`), `${chain.join(`
+`)}
+
+${catalog ?? await activeCatalog(ctx)}`);
+    }
+    if (ctx.agent.transform && agentRoles.size) {
+      const catalog = await activeCatalog(ctx);
+      const roleModels = new Map;
+      for (const role of new Set(agentRoles.values())) {
+        roleModels.set(role, await select(roleSettings.configuredChain(role), ["first"], catalog));
+      }
       const initialModels = new Map;
       for (const [agent, role] of agentRoles) {
-        const chain = roleSettings.configuredChain(role);
-        const model = chain && await select(ctx, chain, ["first"]);
+        const model = roleModels.get(role);
         if (model)
           initialModels.set(agent, model);
       }
@@ -909,7 +914,7 @@ var runtime_default = {
       if (!chain?.length)
         throw new Error("No available model for @" + role);
       const mode = chain === roleSettings.configuredChain(role) ? "first" : "first-catalog";
-      const model = await select(ctx, chain, [mode]);
+      const model = await select(chain, [mode]);
       if (!model)
         throw new Error("No available model for @" + role);
       return model;
@@ -918,7 +923,7 @@ var runtime_default = {
       const deadline = Math.min(Date.now() + catalogWaitMs, startedAt + catalogSettlesMs);
       const wanted = chain.findIndex((entry) => !blocked.includes(parseModel(entry)?.key ?? ""));
       while (true) {
-        const model = await select(ctx, chain, [mode, ...blocked]);
+        const model = await select(chain, [mode, ...blocked]);
         if (model && chainIndex(chain, model) === wanted || Date.now() >= deadline)
           return model;
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1330,7 +1335,7 @@ var runtime_default = {
           }
           if (!retry && !failedTurn) {
             const chain = roleSettings.configuredChain(automaticRole);
-            const next = await select(ctx, chain, ["first"]);
+            const next = await select(chain, ["first"]);
             if (next && await unchanged()) {
               await apply(sessionID, next, {
                 role: automaticRole,
@@ -1387,7 +1392,7 @@ var runtime_default = {
           const chain = roleSettings.configuredChain(role);
           if (chain && roleSettings.available(role) === chain) {
             const spares = primary ? chain.slice(chainIndex(chain, primary) + 1) : chain;
-            const better = await select(ctx, spares, ["first", ...Object.keys(cooldowns)]);
+            const better = await select(spares, ["first", ...Object.keys(cooldowns)]);
             if (better && chainIndex(chain, better) < chainIndex(chain, session.model)) {
               next = better;
               spareSince = primary || chainIndex(chain, better) > 0 ? now : undefined;
@@ -1400,7 +1405,7 @@ var runtime_default = {
           if (!chain)
             return true;
           const inChain = chain.some((entry) => parseModel(entry)?.key === catalogKey(failed.providerID, failed.id));
-          next = await select(ctx, chain, [
+          next = await select(chain, [
             bound ? inChain ? "next" : "first" : "next-default",
             modelRef(failed),
             attempt.error,
@@ -1415,7 +1420,7 @@ var runtime_default = {
           } else if (next = await recovered()) {
             primary = undefined;
             spareSince = undefined;
-          } else if (attempt.error === "provider.no-route" && (next = await select(ctx, chain, ["first", modelRef(failed), ...Object.keys(cooldowns)]))) {
+          } else if (attempt.error === "provider.no-route" && (next = await select(chain, ["first", modelRef(failed), ...Object.keys(cooldowns)]))) {
             primary ??= failed;
             fallbackAt ??= attempt.failedAt;
             spareSince = attempt.failedAt;
