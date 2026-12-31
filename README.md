@@ -30,7 +30,7 @@ A chain item is written as `provider/model:effort`. A provider model whose id it
 
 ### Runtime architecture
 
-The package keeps the OpenCode plugin contract in a small JavaScript adapter and runs model selection, fallback classification and cooldown calculation in the packaged Rust sidecar. The adapter starts `dist/sidecar/<platform>-<arch>/opencode-roles-sidecar` over the line-oriented `v1` stdio RPC. Set `OPENCODE_ROLES_SIDECAR` only for local development or diagnostics. The Desktop editor in `plugins/roles` is written in TSX for Psychoscript, OpenCode Desktop's JavaScript engine: the app reads the sources as they are, so nothing is built.
+The package keeps the OpenCode plugin contract in a small JavaScript adapter and runs model selection, fallback classification and cooldown calculation in the packaged Rust sidecar. The adapter starts `dist/sidecar/<platform>-<arch>/opencode-roles-sidecar` over the line-oriented `v1` stdio RPC. One process serves every open folder and stops with the plugin. If it fails, OpenCode keeps its own retry decision. Set `OPENCODE_ROLES_SIDECAR` only for local development or diagnostics. The Desktop editor in `plugins/roles` is written in TSX for Psychoscript, OpenCode Desktop's JavaScript engine: the app reads the sources as they are, so nothing is built.
 
 ### Markdown agent role aliases
 
@@ -56,7 +56,7 @@ role: "@implement"
 ---
 ```
 
-Project files override global files with the same agent name. An explicit `agentRoles` entry overrides a Markdown alias. When the primary model of the resolved role is unavailable, Roles selects the next available model from that role's chain.
+An agent file without `name` binds the agent named after the file, as in OpenCode. Agents in nested folders are not read: bind them in `agentRoles`. Project files override global files with the same agent name. An explicit `agentRoles` entry overrides a Markdown alias. When the primary model of the resolved role is unavailable, Roles selects the next available model from that role's chain.
 
 Keep only built-in OpenCode agents, such as `build`, `plan`, `explore` and `summary`, in `agentRoles`: they have no Markdown file. Set the roles of your own agents in their files. A duplicate entry in `agentRoles` overrides the file, so later edits to the role in the file have no effect.
 
