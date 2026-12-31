@@ -2,10 +2,9 @@ import { expect, test } from "bun:test"
 import {
   RoleSettings,
   parseModel,
-  roleOrderAfterDrop,
   type RoleCatalogModel,
   type RoleSettingsStorage,
-} from "../src/features/roles/index.ts"
+} from "../src/features/roles/role-settings.ts"
 
 test("explicit model choices persist without changing the configured role fallback", async () => {
   const values = new Map<string, unknown>()
@@ -47,13 +46,6 @@ test("a provider role id starting with @ parses without the catalog, a tagged mo
   expect(parseModel("omp/@slow")?.reference).toBe("omp/@slow")
   expect(parseModel("omp/@slow:high")?.reference).toBe("omp/@slow#high")
   expect(parseModel("other/model@release")).toBeUndefined()
-})
-
-test("role order is a pure operation and preserves every role exactly once", () => {
-  expect(roleOrderAfterDrop(["developer", "reviewer", "fixer"], "fixer", "developer"))
-    .toEqual(["fixer", "developer", "reviewer"])
-  expect(roleOrderAfterDrop(["developer", "reviewer"], "missing", "developer")).toBeUndefined()
-  expect(roleOrderAfterDrop(["developer", "reviewer"], "developer", "developer")).toBeUndefined()
 })
 
 test("reordering persists as an override and reset restores configured order", async () => {

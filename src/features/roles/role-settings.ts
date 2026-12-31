@@ -101,39 +101,6 @@ export function parseModel(value: string, known?: ReadonlySet<string>): ParsedMo
   return { value, key, variant, reference }
 }
 
-export function modelOptions(
-  current: readonly string[],
-  fallback: readonly string[],
-  catalog: readonly { providerID: string; id: string; name: string }[],
-) {
-  const usedRefs = new Set(current.map((entry) => parseModel(entry)?.reference))
-  const options: { value: string; label: string }[] = []
-  for (const { providerID, id, name } of catalog) {
-    const key = catalogKey(providerID, id)
-    if (usedRefs.has(key)) continue
-    usedRefs.add(key)
-    const model = `${providerID}/${id}`
-    options.push({ value: /[:@]/.test(id) ? `${model}#` : model, label: name === id ? model : `${name} (${model})` })
-  }
-  for (const entry of fallback) {
-    const model = parseModel(entry)
-    if (!model || usedRefs.has(model.reference)) continue
-    usedRefs.add(model.reference)
-    options.push({ value: entry, label: `Restore ${entry}` })
-  }
-  return options
-}
-
-export function roleOrderAfterDrop(order: readonly string[], moved: string, target: string): string[] | undefined {
-  const from = order.indexOf(moved)
-  const to = order.indexOf(target)
-  if (from < 0 || to < 0 || from === to) return
-  const next = [...order]
-  next.splice(from, 1)
-  next.splice(to, 0, moved)
-  return next
-}
-
 function parseModels(value: readonly string[], keys?: ReadonlySet<string>, retained: readonly string[] = []): ParsedModel[] {
   if (!Array.isArray(value) || value.length === 0) throw new RoleSettingsError("invalid_models", "A role needs at least one model")
   const seen = new Set<string>()

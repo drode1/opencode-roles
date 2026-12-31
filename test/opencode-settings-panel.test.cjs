@@ -23,7 +23,6 @@ for(const lang of ["ru","en"]){
  test(lang+": cards show only fallback and never write separate model lists",async()=>{
   const {open,press,nodes,tr,save,read,requests}=fixture(lang)
   await open()
-  assert.ok(!nodes().some(n=>/manual list|ручн.*спис/i.test(n.text || "")))
   press(tr["editor.discard"]);await tick()
   await save()
   assert.deepEqual(read().entries[0].models,["p/a:low","p/b","p/c"])

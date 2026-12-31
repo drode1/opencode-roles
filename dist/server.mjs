@@ -426,6 +426,7 @@ class RoleSettings {
     return run;
   }
 }
+
 // src/rpc.ts
 var ModelRef = { type: "string" };
 var Role = {
@@ -900,19 +901,14 @@ var runtime_default = {
         await ctx.storage.remove(sessionID);
       await roleRpc.events.emit("selectionChanged", { sessionID });
     }
-    async function chooseRole(sessionID, role, requested) {
+    async function chooseRole(role) {
       await roleSettings.refresh();
       if (!roleSettings.has(role))
         throw new Error("Unknown role: " + role);
-      let chain = roleSettings.available(role);
+      const chain = roleSettings.available(role);
       if (!chain?.length)
         throw new Error("No available model for @" + role);
       const mode = chain === roleSettings.configuredChain(role) ? "first" : "first-catalog";
-      if (requested) {
-        if (!chain.includes(requested))
-          throw new Error(requested + " is not available for @" + role);
-        chain = [requested];
-      }
       const model = await select(ctx, chain, [mode]);
       if (!model)
         throw new Error("No available model for @" + role);
@@ -1210,9 +1206,7 @@ var runtime_default = {
         if (!task.trim()) {
           throw new Error("Missing task after @" + directive.role + ". Use /role " + directive.role + " to switch persistently.");
         }
-        const model = await chooseRole(sessionID, directive.role);
-        if (!model)
-          throw new Error("No available model for @" + directive.role);
+        const model = await chooseRole(directive.role);
         const current = await ctx.session.get({ sessionID });
         const agentID = current.agent ?? "build";
         const previousModel = current.model ?? (await ctx.agent.get({ agentID })).data.model;
