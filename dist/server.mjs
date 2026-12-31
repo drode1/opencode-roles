@@ -1571,7 +1571,7 @@ ${catalog ?? await activeCatalog(ctx)}`);
 };
 
 // src/index.ts
-var src_default = runtime_default;
+var index_default = runtime_default;
 export {
-  src_default as default
+  index_default as default
 };

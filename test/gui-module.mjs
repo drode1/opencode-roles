@@ -1,8 +1,28 @@
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runInNewContext, runInThisContext } from "node:vm";
-import ts from "typescript";
 
 const folder = new URL("../plugins/roles/", import.meta.url);
+
+let compiled;
+/** TypeScript 7 has no JavaScript API, so its compiler writes the plugin's files to a temporary folder once. */
+function compiledFolder() {
+  if (compiled) return compiled;
+  const plugins = dirname(fileURLToPath(folder));
+  const output = mkdtempSync(join(tmpdir(), "opencode-gui-"));
+  process.once("exit", () => rmSync(output, { recursive: true, force: true }));
+  const typescript = dirname(createRequire(import.meta.url).resolve("typescript/package.json"));
+  execFileSync(process.execPath, [
+    join(typescript, "bin/tsc"), "-p", join(plugins, "tsconfig.json"), "--noCheck", "--noEmit", "false",
+    "--rootDir", plugins, "--outDir", output, "--module", "commonjs",
+  ]);
+  compiled = join(output, basename(fileURLToPath(folder)));
+  return compiled;
+}
 
 /** Children as the app's `__rune_jsx` passes them on: flat, without empty ones. */
 const flat = (children) =>
@@ -31,23 +51,13 @@ export function loadGui(file, modules = {}, globals = undefined) {
   const load = (id) => {
     const name = id.replace(/^\.\//, "");
     if (loaded.has(name)) return loaded.get(name).exports;
-    const path = [".tsx", ".ts"].map((ext) => new URL(name + ext, folder)).find((url) => existsSync(url));
-    if (!path) throw new Error(`No such plugin file: ${name}`);
-    const { outputText } = ts.transpileModule(readFileSync(path, "utf8"), {
-      fileName: path.pathname,
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2021,
-        module: ts.ModuleKind.CommonJS,
-        jsx: ts.JsxEmit.React,
-        jsxFactory: "__rune_jsx",
-        jsxFragmentFactory: "__rune_frag",
-        esModuleInterop: true,
-      },
-    });
+    const path = join(compiledFolder(), `${name}.js`);
+    if (!existsSync(path)) throw new Error(`No such plugin file: ${name}`);
+    const code = readFileSync(path, "utf8");
     const module = { exports: {} };
     loaded.set(name, module);
-    const wrapped = `(function (module, exports, require, __rune_jsx) {${outputText}\n})`;
-    const options = { filename: path.pathname };
+    const wrapped = `(function (module, exports, require, __rune_jsx) {${code}\n})`;
+    const options = { filename: path };
     const run = globals ? runInNewContext(wrapped, globals, options) : runInThisContext(wrapped, options);
     run(module, module.exports, (id) => {
       if (id in modules) return modules[id];
