@@ -54,21 +54,33 @@ impl<'a> Model<'a> {
     }
 }
 
+/// Limits of an account or a plan: another model can help at once.
+const LIMIT_ERRORS: [&str; 7] = [
+    "provider.rate-limit",
+    "provider.quota",
+    "provider.free-limit",
+    "provider.go-limit",
+    "provider.chatgpt-limit",
+    "provider.chatgpt-workspace-limit",
+    "provider.model-budget-limit",
+];
+
+/// Failures that OpenCode retries by itself first.
+const TRANSIENT_ERRORS: [&str; 4] = [
+    "provider.transport",
+    "provider.internal",
+    "provider.timeout",
+    "provider.no-route",
+];
+
+fn known(errors: &[&'static str], error: &str) -> Option<&'static str> {
+    errors.iter().copied().find(|known| *known == error)
+}
+
 fn can_fallback(error: &str) -> bool {
-    matches!(
-        error,
-        "provider.rate-limit"
-            | "provider.quota"
-            | "provider.free-limit"
-            | "provider.go-limit"
-            | "provider.chatgpt-limit"
-            | "provider.chatgpt-workspace-limit"
-            | "provider.model-budget-limit"
-            | "provider.transport"
-            | "provider.internal"
-            | "provider.timeout"
-            | "provider.no-route"
-    )
+    known(&LIMIT_ERRORS, error)
+        .or_else(|| known(&TRANSIENT_ERRORS, error))
+        .is_some()
 }
 
 fn select<'a>(
@@ -171,73 +183,22 @@ pub fn classify_fallback(
         "provider.unsupported-operation",
         "permission.rejected",
         "denied",
-        "not found",
-        "not-found",
-        "not_found",
-        "invalid request",
-        "invalid-request",
-        "invalid_request",
-        "invalid api key",
-        "invalid-api-key",
-        "invalid_api_key",
         "authentication",
         "unauthorized",
         "forbidden",
-        "\"status\":400",
-        "\"status\": 400",
-        "\"status_code\":400",
-        "\"status_code\": 400",
-        "\"statuscode\":400",
-        "\"statuscode\": 400",
-        "\"status\":401",
-        "\"status\": 401",
-        "\"status_code\":401",
-        "\"status_code\": 401",
-        "\"statuscode\":401",
-        "\"statuscode\": 401",
-        "\"status\":403",
-        "\"status\": 403",
-        "\"status_code\":403",
-        "\"status_code\": 403",
-        "\"statuscode\":403",
-        "\"statuscode\": 403",
-        "\"status\":404",
-        "\"status\": 404",
-        "\"status_code\":404",
-        "\"status_code\": 404",
-        "\"statuscode\":404",
-        "\"statuscode\": 404",
-        "\"status\":422",
-        "\"status\": 422",
-        "\"status_code\":422",
-        "\"status_code\": 422",
-        "\"statuscode\":422",
-        "\"statuscode\": 422",
     ];
-    if permanent.iter().any(|needle| text.contains(needle)) {
+    let spaced = text.replace(['-', '_'], " ");
+    if permanent.iter().any(|needle| text.contains(needle))
+        || ["not found", "invalid request", "invalid api key"]
+            .iter()
+            .any(|needle| spaced.contains(needle))
+        || response_statuses(&text).any(|status| matches!(status, 400 | 401 | 403 | 404 | 422))
+    {
         return None;
     }
 
-    if matches!(
-        error_type,
-        "provider.rate-limit"
-            | "provider.quota"
-            | "provider.free-limit"
-            | "provider.go-limit"
-            | "provider.chatgpt-limit"
-            | "provider.chatgpt-workspace-limit"
-            | "provider.model-budget-limit"
-    ) {
-        return Some(match error_type {
-            "provider.rate-limit" => "provider.rate-limit",
-            "provider.quota" => "provider.quota",
-            "provider.free-limit" => "provider.free-limit",
-            "provider.go-limit" => "provider.go-limit",
-            "provider.chatgpt-limit" => "provider.chatgpt-limit",
-            "provider.chatgpt-workspace-limit" => "provider.chatgpt-workspace-limit",
-            "provider.model-budget-limit" => "provider.model-budget-limit",
-            _ => unreachable!(),
-        });
+    if let Some(limit) = known(&LIMIT_ERRORS, error_type) {
+        return Some(limit);
     }
     if [
         ["insufficient", "quota"],
@@ -252,17 +213,8 @@ pub fn classify_fallback(
         return Some("provider.quota");
     }
     if status == 429
-        || [
-            "\"status\":429",
-            "\"status\": 429",
-            "\"status_code\":429",
-            "\"status_code\": 429",
-            "\"statuscode\":429",
-            "\"statuscode\": 429",
-            "too many requests",
-        ]
-        .iter()
-        .any(|needle| text.contains(needle))
+        || response_statuses(&text).any(|status| status == 429)
+        || text.contains("too many requests")
         || [
             ["rate", "limit"],
             ["resource", "exhausted"],
@@ -273,21 +225,29 @@ pub fn classify_fallback(
     {
         return Some("provider.rate-limit");
     }
-    if !retry
-        && matches!(
-            error_type,
-            "provider.transport" | "provider.internal" | "provider.timeout" | "provider.no-route"
-        )
-    {
-        return Some(match error_type {
-            "provider.transport" => "provider.transport",
-            "provider.internal" => "provider.internal",
-            "provider.timeout" => "provider.timeout",
-            "provider.no-route" => "provider.no-route",
-            _ => unreachable!(),
-        });
+    if retry {
+        return None;
     }
-    None
+    known(&TRANSIENT_ERRORS, error_type)
+}
+
+/// Status numbers in the JSON of an error: `"status": 400`, `"status_code":429` and `"statusCode" : 401`.
+fn response_statuses(text: &str) -> impl Iterator<Item = u16> + '_ {
+    text.match_indices("\"status").filter_map(|(index, name)| {
+        let rest = &text[index + name.len()..];
+        let rest = rest.strip_prefix('_').unwrap_or(rest);
+        let rest = rest.strip_prefix("code").unwrap_or(rest);
+        let value = rest
+            .strip_prefix('"')?
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start();
+        let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+        value
+            .split(|ch| !word(ch))
+            .next()
+            .and_then(|digits| digits.parse().ok())
+    })
 }
 
 /// Finds two words written together or with one separator: providers send `rate_limit_error`,
@@ -309,12 +269,7 @@ pub fn fallback_cooldown_ms(error: &str, retry_after_ms: u64) -> u64 {
     match error {
         "provider.rate-limit" => 30_000,
         "provider.internal" => 20_000,
-        "provider.quota"
-        | "provider.free-limit"
-        | "provider.go-limit"
-        | "provider.chatgpt-limit"
-        | "provider.chatgpt-workspace-limit"
-        | "provider.model-budget-limit" => 30 * 60_000,
+        _ if known(&LIMIT_ERRORS, error).is_some() => 30 * 60_000,
         _ => 5 * 60_000,
     }
 }
@@ -490,6 +445,64 @@ mod tests {
                 Some("provider.quota"),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn reads_the_status_out_of_a_json_error() {
+        for (body, expected) in [
+            (r#"{"status":429}"#, Some("provider.rate-limit")),
+            (r#"{"Status_Code" : 429}"#, Some("provider.rate-limit")),
+            (r#"{"statusCode":4290}"#, Some("provider.timeout")),
+            (r#"{"status":"429"}"#, Some("provider.timeout")),
+            ("{\"status\":\n  400}", None),
+            (r#"{"error":{"status_code":422}}"#, None),
+            (r#"{"status":500}"#, Some("provider.timeout")),
+        ] {
+            assert_eq!(
+                classify_fallback("provider.timeout", None, "", body, false),
+                expected,
+                "{body}"
+            );
+        }
+        assert_eq!(
+            classify_fallback("provider.timeout", None, "", "", true),
+            None
+        );
+    }
+
+    #[test]
+    fn a_refusal_wins_over_a_limit_in_the_same_error() {
+        for refusal in [
+            "model_not_found",
+            "Not Found",
+            "invalid_request_error",
+            "invalid api_key",
+            "Authentication failed",
+        ] {
+            let body = format!("rate limit, {refusal}");
+            assert_eq!(
+                classify_fallback("provider.rate-limit", None, "", &body, false),
+                None,
+                "{refusal}"
+            );
+        }
+        assert_eq!(
+            classify_fallback("provider.rate-limit", Some(400), "", "", false),
+            None
+        );
+    }
+
+    #[test]
+    fn a_missing_delay_depends_on_the_kind_of_error() {
+        for (error, delay) in [
+            ("provider.rate-limit", 30_000),
+            ("provider.internal", 20_000),
+            ("provider.go-limit", 30 * 60_000),
+            ("provider.no-route", 5 * 60_000),
+        ] {
+            assert_eq!(fallback_cooldown_ms(error, 0), delay, "{error}");
+            assert_eq!(fallback_cooldown_ms(error, 7), 7, "{error}");
         }
     }
 
