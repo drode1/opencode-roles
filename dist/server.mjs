@@ -2,9 +2,9 @@
 // src/agent-roles.ts
 import { readdir, readFile } from "fs/promises";
 import { homedir } from "os";
-import { join } from "path";
+import { join, parse } from "path";
 function scalar(value) {
-  const trimmed = value.trim();
+  const trimmed = value.trim().replace(/^("[^"]*"|'[^']*')\s+#.*$/, "$1");
   if (!trimmed)
     return;
   if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
@@ -25,11 +25,11 @@ function roleName(value) {
   const role = value.trim().replace(/^@/, "");
   return role && !/[\s/]/.test(role) ? role : undefined;
 }
-function parseAgentRoleFrontmatter(content) {
+function parseAgentRoleFrontmatter(content, fileName) {
   const match = /^---\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)(?:\r?\n|$)/.exec(content);
   if (!match)
     return;
-  let name;
+  let name = fileName;
   let explicitRole;
   let model;
   for (const line of match[1].split(/\r?\n/)) {
@@ -38,7 +38,7 @@ function parseAgentRoleFrontmatter(content) {
       continue;
     const value = scalar(field[2]);
     if (field[1] === "name")
-      name = value;
+      name = value || fileName;
     else if (field[1] === "role")
       explicitRole = value;
     else
@@ -74,7 +74,7 @@ async function loadAgentRoleAliases(directories, roles) {
     for (const file of await markdownFiles(directory)) {
       let alias;
       try {
-        alias = parseAgentRoleFrontmatter(await readFile(join(directory, file), "utf8"));
+        alias = parseAgentRoleFrontmatter(await readFile(join(directory, file), "utf8"), parse(file).name);
       } catch {
         continue;
       }
