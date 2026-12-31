@@ -76,6 +76,11 @@ class SidecarClient {
       this.dead = true
       this.fail(new Error(this.errorText || `Roles sidecar exited (${code ?? signal ?? "unknown"})`))
     })
+    // An idle process must not keep OpenCode running; while one is asked, the timer does.
+    this.child.unref()
+    for (const stream of [this.child.stdin, this.child.stdout, this.child.stderr]) {
+      (stream as unknown as { unref?(): void }).unref?.()
+    }
   }
 
   private onLine(line: string) {

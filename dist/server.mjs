@@ -653,6 +653,10 @@ class SidecarClient {
       this.dead = true;
       this.fail(new Error(this.errorText || `Roles sidecar exited (${code ?? signal ?? "unknown"})`));
     });
+    this.child.unref();
+    for (const stream of [this.child.stdin, this.child.stdout, this.child.stderr]) {
+      stream.unref?.();
+    }
   }
   onLine(line) {
     const pending = this.pending;
