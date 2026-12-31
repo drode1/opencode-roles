@@ -114,3 +114,33 @@ test("a deleted session leaves nothing in the storage, with fallback off too", a
     one.dispose()
   }
 })
+
+test("an error Roles cannot classify leaves OpenCode's own retry", async () => {
+  const host = openCode()
+  const one = await host.open("/one")
+  const event = { sessionID, model: host.session.model, error: { type: "provider.unknown", status: 0.5, retryAfterMs: 1e300 }, decision: { retry: true, delay: 7 } }
+  await one.hooks.retry(event)
+  expect(event.decision).toEqual({ retry: true, delay: 7 })
+  one.dispose()
+})
+
+const sidecars = () => execFileSync("ps", ["-A", "-o", "ppid=,args="], { encoding: "utf8" }).split("\n")
+  .filter((line) => Number.parseInt(line) === process.pid && line.includes("opencode-roles-sidecar")).length
+
+test("the sidecar stops with the plugin and never fails another location", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {})
+  const host = openCode()
+  const one = await host.open("/one")
+  const two = await host.open("/two")
+  const pending = one.rpc("select", { sessionID, role: "light" })
+  two.dispose()
+  await pending
+  await one.rpc("select", { sessionID, role: "default" })
+  expect(host.session.model.id).toBe("a")
+  expect(sidecars()).toBe(1)
+  one.dispose()
+  await Bun.sleep(100)
+  expect(sidecars()).toBe(0)
+  expect(warn).not.toHaveBeenCalled()
+  warn.mockRestore()
+})

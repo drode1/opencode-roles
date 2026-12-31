@@ -2,7 +2,7 @@ import { agentRoleDirectories, loadAgentRoleAliases } from "../../agent-roles.js
 import { longerDelay } from "../../quota-reset.js"
 import { RoleSettings, RoleSettingsError, catalogKey, isRevertDelay, parseModel } from "./role-settings.js"
 import { createRoleSettingsRpc } from "../../rpc.js"
-import { fallbackDecision, selectModel } from "../../sidecar.js"
+import { fallbackDecision, releaseSidecar, selectModel } from "../../sidecar.js"
 
 interface Model {
   providerID: string
@@ -873,8 +873,11 @@ export default {
     }
 
     await ctx.session.hook("retry", async (event: RetryEvent) => {
-      const decision = await fallbackDecision(event.error, true, longerDelay(event.error))
-      if (!decision.error) return
+      const decision = await fallbackDecision(event.error, true, longerDelay(event.error)).catch((error) => {
+        console.warn("opencode-roles: fallback skipped", error instanceof Error ? error.message : error)
+      })
+      if (!decision?.error) return
+      const failure = decision.error
       // Account rotation goes before a model change, whichever plugin's retry hook runs first.
       for (const rotate of accountRotators()) {
         if (await rotate(event).catch(() => false)) return
@@ -882,7 +885,7 @@ export default {
       await locked(event.sessionID, async () => {
         const failedAt = Date.now()
         await fallbackLocked(event.sessionID, {
-          model: event.model, error: decision.error, failedAt, retryAfterMs: longerDelay(event.error, failedAt),
+          model: event.model, error: failure, failedAt, retryAfterMs: longerDelay(event.error, failedAt),
           cooldownMs: decision.cooldownMs,
         }, false, event)
       })
@@ -968,6 +971,9 @@ export default {
     void followFleet().catch((error) => {
       if (!controller.signal.aborted) console.warn("opencode-roles: edited roles not applied to idle sessions", error)
     })
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      releaseSidecar()
+    }
   },
 }

@@ -704,6 +704,9 @@ class SidecarClient {
       this.child.stdin.write(request);
     });
   }
+  finish() {
+    this.queue.then(() => this.close());
+  }
   close(reason = new Error("Roles sidecar closed")) {
     if (this.dead)
       return;
@@ -721,6 +724,10 @@ function ensureClient() {
 async function call(command, fields) {
   return ensureClient().call(command, fields);
 }
+function releaseSidecar() {
+  client?.finish();
+  client = undefined;
+}
 async function selectModel(args, input) {
   const values = await call("select", [encode(args), encode(input)]);
   if (values === null)
@@ -734,12 +741,13 @@ async function selectModel(args, input) {
   return { providerID: selector.slice(0, slash), id: selector.slice(slash + 1), ...variant ? { variant } : {} };
 }
 async function fallbackDecision(error, retry, retryAfterMs) {
+  const status = Number.isInteger(error.status) && error.status >= 0 && error.status <= 65535 ? String(error.status) : "";
   const values = await call("fallback", [
     encode(error.type),
-    error.status === undefined ? "" : String(error.status),
+    status,
     encode(error.message),
     encode(error.response?.body),
-    String(Math.max(0, Math.floor(retryAfterMs ?? 0))),
+    String(Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(retryAfterMs ?? 0)))),
     retry ? "1" : "0"
   ]);
   if (values === null || values.length !== 2)
@@ -749,10 +757,7 @@ async function fallbackDecision(error, retry, retryAfterMs) {
     throw new Error("Roles sidecar returned an invalid fallback delay");
   return { error: values[0] || undefined, cooldownMs };
 }
-process.once("exit", () => {
-  if (client)
-    client.close();
-});
+process.once("exit", () => client?.close());
 
 // src/features/roles/runtime.ts
 class SelectionError extends Error {
@@ -1461,9 +1466,12 @@ ${catalog ?? await activeCatalog(ctx)}`);
       return session.model && namesModel(error.message, session.model) ? session.model : undefined;
     }
     await ctx.session.hook("retry", async (event) => {
-      const decision = await fallbackDecision(event.error, true, longerDelay(event.error));
-      if (!decision.error)
+      const decision = await fallbackDecision(event.error, true, longerDelay(event.error)).catch((error) => {
+        console.warn("opencode-roles: fallback skipped", error instanceof Error ? error.message : error);
+      });
+      if (!decision?.error)
         return;
+      const failure = decision.error;
       for (const rotate of accountRotators()) {
         if (await rotate(event).catch(() => false))
           return;
@@ -1472,7 +1480,7 @@ ${catalog ?? await activeCatalog(ctx)}`);
         const failedAt = Date.now();
         await fallbackLocked(event.sessionID, {
           model: event.model,
-          error: decision.error,
+          error: failure,
           failedAt,
           retryAfterMs: longerDelay(event.error, failedAt),
           cooldownMs: decision.cooldownMs
@@ -1555,7 +1563,10 @@ ${catalog ?? await activeCatalog(ctx)}`);
       if (!controller.signal.aborted)
         console.warn("opencode-roles: edited roles not applied to idle sessions", error);
     });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      releaseSidecar();
+    };
   }
 };
 

@@ -127,6 +127,10 @@ class SidecarClient {
     })
   }
 
+  finish() {
+    void this.queue.then(() => this.close())
+  }
+
   close(reason = new Error("Roles sidecar closed")) {
     if (this.dead) return
     this.dead = true
@@ -146,6 +150,12 @@ async function call(command: string, fields: string[]) {
   return ensureClient().call(command, fields)
 }
 
+/** Stops the process after the calls it already has. Another location that still works starts its own. */
+export function releaseSidecar() {
+  client?.finish()
+  client = undefined
+}
+
 export async function selectModel(args: string, input: string): Promise<{ providerID: string; id: string; variant?: string } | undefined> {
   const values = await call("select", [encode(args), encode(input)])
   if (values === null) return
@@ -161,12 +171,13 @@ export async function fallbackDecision(
   retry: boolean,
   retryAfterMs: number | undefined,
 ) {
+  const status = Number.isInteger(error.status) && error.status! >= 0 && error.status! <= 65535 ? String(error.status) : ""
   const values = await call("fallback", [
     encode(error.type),
-    error.status === undefined ? "" : String(error.status),
+    status,
     encode(error.message),
     encode(error.response?.body),
-    String(Math.max(0, Math.floor(retryAfterMs ?? 0))),
+    String(Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(retryAfterMs ?? 0)))),
     retry ? "1" : "0",
   ])
   if (values === null || values.length !== 2) throw new Error("Roles sidecar returned an invalid fallback decision")
@@ -175,6 +186,4 @@ export async function fallbackDecision(
   return { error: values[0] || undefined, cooldownMs }
 }
 
-process.once("exit", () => {
-  if (client) client.close()
-})
+process.once("exit", () => client?.close())
