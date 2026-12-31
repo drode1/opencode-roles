@@ -7,82 +7,65 @@ const PROTOCOL: &str = "v1";
 
 type Result<T> = std::result::Result<T, String>;
 
-struct Service;
+fn handle(line: &str) -> String {
+    let parts: Vec<&str> = line.split('\t').collect();
+    dispatch(&parts).unwrap_or_else(|error| response_error(&error))
+}
 
-impl Service {
-    fn handle(&mut self, line: &str) -> (String, bool) {
-        let parts: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
-        let stop = parts.get(1).copied() == Some("shutdown");
-        let response = match self.dispatch(&parts) {
-            Ok(response) => response,
-            Err(error) => response_error(&error),
-        };
-        (response, stop)
+fn dispatch(parts: &[&str]) -> Result<String> {
+    if parts.first().copied() != Some(PROTOCOL) {
+        return Err("Unsupported Roles sidecar protocol".to_string());
     }
+    match parts.get(1).copied() {
+        Some("select") => select(parts),
+        Some("fallback") => fallback(parts),
+        Some(command) => Err(format!("Unknown Roles sidecar command: {command}")),
+        None => Err("Missing Roles sidecar command".to_string()),
+    }
+}
 
-    fn dispatch(&mut self, parts: &[&str]) -> Result<String> {
-        if parts.first().copied() != Some(PROTOCOL) {
-            return Err("Unsupported Roles sidecar protocol".to_string());
-        }
-        match parts.get(1).copied() {
-            Some("ping") => {
-                expect_len(parts, 2)?;
-                Ok(response_ok("ping", &[]))
-            }
-            Some("select") => self.select(parts),
-            Some("fallback") => self.fallback(parts),
-            Some("shutdown") => {
-                expect_len(parts, 2)?;
-                Ok(response_ok("shutdown", &[]))
-            }
-            Some(command) => Err(format!("Unknown Roles sidecar command: {command}")),
-            None => Err("Missing Roles sidecar command".to_string()),
-        }
+fn select(parts: &[&str]) -> Result<String> {
+    expect_len(parts, 4)?;
+    let args = decode_text(parts[2], "selector arguments")?;
+    let input = decode_text(parts[3], "selector input")?;
+    match choose_reference(&args, &input)
+        .map_err(|_| "Invalid model selection input".to_string())?
+    {
+        Some(model) => Ok(response_ok("select", &[model])),
+        None => Ok(response_none("select")),
     }
+}
 
-    fn select(&self, parts: &[&str]) -> Result<String> {
-        expect_len(parts, 4)?;
-        let args = decode_text(parts[2], "selector arguments")?;
-        let input = decode_text(parts[3], "selector input")?;
-        match choose_reference(&args, &input)
-            .map_err(|_| "Invalid model selection input".to_string())?
-        {
-            Some(model) => Ok(response_ok("select", &[model])),
-            None => Ok(response_none("select")),
-        }
-    }
-
-    fn fallback(&self, parts: &[&str]) -> Result<String> {
-        expect_len(parts, 8)?;
-        let error_type = decode_text(parts[2], "error type")?;
-        let status = if parts[3].is_empty() {
-            None
-        } else {
-            Some(
-                parts[3]
-                    .parse::<u16>()
-                    .map_err(|_| "Invalid error status".to_string())?,
-            )
-        };
-        let message = decode_text(parts[4], "error message")?;
-        let response_body = decode_text(parts[5], "error response")?;
-        let retry_after_ms = parts[6]
-            .parse::<u64>()
-            .map_err(|_| "Invalid retry delay".to_string())?;
-        let retry = match parts[7] {
-            "0" => false,
-            "1" => true,
-            _ => return Err("Invalid retry flag".to_string()),
-        };
-        let category = classify_fallback(&error_type, status, &message, &response_body, retry);
-        let delay = category
-            .map(|value| fallback_cooldown_ms(value, retry_after_ms))
-            .unwrap_or(0);
-        Ok(response_ok(
-            "fallback",
-            &[category.unwrap_or_default().to_string(), delay.to_string()],
-        ))
-    }
+fn fallback(parts: &[&str]) -> Result<String> {
+    expect_len(parts, 8)?;
+    let error_type = decode_text(parts[2], "error type")?;
+    let status = if parts[3].is_empty() {
+        None
+    } else {
+        Some(
+            parts[3]
+                .parse::<u16>()
+                .map_err(|_| "Invalid error status".to_string())?,
+        )
+    };
+    let message = decode_text(parts[4], "error message")?;
+    let response_body = decode_text(parts[5], "error response")?;
+    let retry_after_ms = parts[6]
+        .parse::<u64>()
+        .map_err(|_| "Invalid retry delay".to_string())?;
+    let retry = match parts[7] {
+        "0" => false,
+        "1" => true,
+        _ => return Err("Invalid retry flag".to_string()),
+    };
+    let category = classify_fallback(&error_type, status, &message, &response_body, retry);
+    let delay = category
+        .map(|value| fallback_cooldown_ms(value, retry_after_ms))
+        .unwrap_or(0);
+    Ok(response_ok(
+        "fallback",
+        &[category.unwrap_or_default().to_string(), delay.to_string()],
+    ))
 }
 
 fn expect_len(parts: &[&str], expected: usize) -> Result<()> {
@@ -117,7 +100,6 @@ fn decode_text(field: &str, label: &str) -> Result<String> {
 
 fn main() {
     let stdin = io::stdin();
-    let mut service = Service;
     for line in stdin.lock().lines() {
         let line = match line {
             Ok(line) => line,
@@ -126,13 +108,9 @@ fn main() {
                 break;
             }
         };
-        let (response, stop) = service.handle(&line);
-        println!("{response}");
+        println!("{}", handle(&line));
         if let Err(error) = io::stdout().flush() {
             eprintln!("Roles sidecar stdout error: {error}");
-            break;
-        }
-        if stop {
             break;
         }
     }

@@ -274,59 +274,6 @@ pub fn fallback_cooldown_ms(error: &str, retry_after_ms: u64) -> u64 {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-mod wasm {
-    use super::choose;
-    use std::{cell::RefCell, fmt::Write};
-
-    #[derive(Default)]
-    struct Buffers {
-        input: Vec<u8>,
-        output: String,
-    }
-
-    thread_local! {
-        static BUFFERS: RefCell<Buffers> = RefCell::new(Buffers::default());
-    }
-
-    #[no_mangle]
-    pub extern "C" fn reserve(length: usize) -> *mut u8 {
-        BUFFERS.with_borrow_mut(|buffers| {
-            buffers.input.resize(length, 0);
-            buffers.input.as_mut_ptr()
-        })
-    }
-
-    #[no_mangle]
-    pub extern "C" fn run() -> i32 {
-        BUFFERS.with_borrow_mut(|Buffers { input, output }| {
-            output.clear();
-            let Ok(input) = std::str::from_utf8(input) else {
-                return -1;
-            };
-            let Some((args, models)) = input.split_once("\n\n") else {
-                return -1;
-            };
-            match choose(args, models) {
-                Ok(Some(model)) => {
-                    write!(output, "{}/{}", model.provider, model.id).unwrap();
-                    if let Some(variant) = model.variant {
-                        write!(output, "#{variant}").unwrap();
-                    }
-                    output.len() as i32
-                }
-                Ok(None) => 0,
-                Err(()) => -1,
-            }
-        })
-    }
-
-    #[no_mangle]
-    pub extern "C" fn output() -> *const u8 {
-        BUFFERS.with_borrow(|buffers| buffers.output.as_ptr())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
