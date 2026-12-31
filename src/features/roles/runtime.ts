@@ -304,7 +304,6 @@ export default {
     }
 
     async function chooseRole(role: string) {
-      await roleSettings.refresh()
       if (!roleSettings.has(role)) throw new Error("Unknown role: " + role)
       const chain = roleSettings.available(role)
       if (!chain?.length) throw new Error("No available model for @" + role)
@@ -610,6 +609,7 @@ export default {
 
     async function promptHook(event: PromptEvent) {
       const sessionID = event.sessionID
+      await roleSettings.refresh()
       const directive = roleDirective(event.prompt?.text ?? "", (name) => roleSettings.has(name))
       const existing = await ctx.storage.get(sessionID)
       if (existing?.oneShot) {
@@ -894,9 +894,17 @@ export default {
         // One event that cannot be handled must not end fallback for all later events.
         try {
           const { sessionID, model, error } = event.data
+          if (event.type === "session.deleted" || event.type === "session.moved") {
+            active.delete(sessionID)
+            pending.delete(sessionID)
+            if (event.type === "session.deleted") await ctx.storage.remove(sessionID)
+            continue
+          }
+          // Every location's plugin sees the event, but two of them must not move one session.
+          if (event.location && event.location.directory !== ctx.location.directory) continue
           const step = active.get(sessionID)
           if (event.type === "session.step.started") {
-            if (model && event.location?.directory === ctx.location.directory && (!step || event.created >= step.created)) {
+            if (model && event.location && (!step || event.created >= step.created)) {
               active.set(sessionID, { model, created: event.created })
               pending.delete(sessionID)
             }
@@ -916,6 +924,8 @@ export default {
               continue
             }
           }
+          // Another location's window may have changed the settings since.
+          await roleSettings.refresh()
           // An edit of the role made during the turn waited for its end.
           if ((event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted")
             && await locked(sessionID, () => followLocked(sessionID))) continue
@@ -948,7 +958,6 @@ export default {
               console.warn("opencode-roles: fallback skipped", error instanceof Error ? error.message : error)
             })
           }
-          if (event.type === "session.deleted") await ctx.storage.remove(sessionID)
         } catch (error) {
           console.warn("opencode-roles: event skipped", event.type, error instanceof Error ? error.message : error)
         }

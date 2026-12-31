@@ -907,7 +907,6 @@ ${catalog ?? await activeCatalog(ctx)}`);
       await roleRpc.events.emit("selectionChanged", { sessionID });
     }
     async function chooseRole(role) {
-      await roleSettings.refresh();
       if (!roleSettings.has(role))
         throw new Error("Unknown role: " + role);
       const chain = roleSettings.available(role);
@@ -1199,6 +1198,7 @@ ${catalog ?? await activeCatalog(ctx)}`);
     }));
     async function promptHook(event) {
       const sessionID = event.sessionID;
+      await roleSettings.refresh();
       const directive = roleDirective(event.prompt?.text ?? "", (name) => roleSettings.has(name));
       const existing = await ctx.storage.get(sessionID);
       if (existing?.oneShot) {
@@ -1484,9 +1484,18 @@ ${catalog ?? await activeCatalog(ctx)}`);
       for await (const event of ctx.event.subscribe({ types: eventTypes, signal: controller.signal })) {
         try {
           const { sessionID, model, error } = event.data;
+          if (event.type === "session.deleted" || event.type === "session.moved") {
+            active.delete(sessionID);
+            pending.delete(sessionID);
+            if (event.type === "session.deleted")
+              await ctx.storage.remove(sessionID);
+            continue;
+          }
+          if (event.location && event.location.directory !== ctx.location.directory)
+            continue;
           const step = active.get(sessionID);
           if (event.type === "session.step.started") {
-            if (model && event.location?.directory === ctx.location.directory && (!step || event.created >= step.created)) {
+            if (model && event.location && (!step || event.created >= step.created)) {
               active.set(sessionID, { model, created: event.created });
               pending.delete(sessionID);
             }
@@ -1503,6 +1512,7 @@ ${catalog ?? await activeCatalog(ctx)}`);
               continue;
             }
           }
+          await roleSettings.refresh();
           if ((event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted") && await locked(sessionID, () => followLocked(sessionID)))
             continue;
           if (!roleSettings.fallbackEnabled())
@@ -1533,8 +1543,6 @@ ${catalog ?? await activeCatalog(ctx)}`);
               console.warn("opencode-roles: fallback skipped", error instanceof Error ? error.message : error);
             });
           }
-          if (event.type === "session.deleted")
-            await ctx.storage.remove(sessionID);
         } catch (error) {
           console.warn("opencode-roles: event skipped", event.type, error instanceof Error ? error.message : error);
         }
