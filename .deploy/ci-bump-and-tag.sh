@@ -16,7 +16,6 @@ die() { log "Ошибка: $*"; exit 1; }
 
 cd "$ROOT"
 [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]] || die 'HEAD не совпадает с проверенным коммитом'
-node .deploy/tag-sidecars.mjs check
 git config user.name 'forgejo-actions[bot]'
 git config user.email 'forgejo-actions[bot]@users.noreply.local'
 
@@ -116,7 +115,6 @@ if [[ -n $current_tag_ref ]]; then
   "$ROOT/.deploy/bump-version.sh" "$version"
 fi
 
-npm run bundle --if-present
 mapfile -d '' -t stage_paths < <(python3 "$MANIFEST" paths "$ROOT" "$CONFIG")
 for path in "${stage_paths[@]}"; do
   [[ -e $path ]] || die "не найден файл выпуска: ${path}"

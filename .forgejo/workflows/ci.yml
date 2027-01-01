@@ -43,6 +43,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check committed sidecars
+        if: github.event_name != 'pull_request'
+        run: node .deploy/tag-sidecars.mjs check
       - name: Install locked dependencies
         run: bash .deploy/setup-ci.sh
       - name: Check
@@ -51,7 +54,19 @@ jobs:
           npm run check
           npm pack --dry-run --ignore-scripts
           git diff --check
+      - name: Hand the built files over to the release
+        if: github.event_name == 'push'
+        run: tar -cf /tmp/dist.tar dist/server.mjs
+      - uses: https://code.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
+        if: github.event_name == 'push'
+        with:
+          name: dist
+          path: /tmp/dist.tar
+          if-no-files-found: error
+          # Forgejo rounds down the remaining days: an artifact with one day can expire immediately.
+          retention-days: 2
 
+  # Validate has already checked this commit: here it only gets a version, a tag, and a release.
   release:
     name: Release
     needs: validate
@@ -61,38 +76,19 @@ jobs:
     permissions:
       contents: write
     container:
-      image: rust:1.100.1-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd
-    env:
-      RUSTUP_TOOLCHAIN: '1.100.1'
-      RUSTUP_AUTO_INSTALL: '0'
+      image: node:26-bookworm
     steps:
-      - name: Verify the installed Rust toolchain
-        run: |
-          set -euo pipefail
-          rustup toolchain list | cut -d ' ' -f1 | grep -Fx "$RUSTUP_TOOLCHAIN-$(uname -m)-unknown-linux-gnu"
-          test "$(rustc --version | cut -d ' ' -f2)" = "$RUSTUP_TOOLCHAIN"
-      - name: Install verified Node.js before checkout
-        run: |
-          set -euo pipefail
-          version=26.15.1
-          case "$(uname -m)" in
-            x86_64) arch=x64; sha=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae ;;
-            aarch64) arch=arm64; sha=47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420 ;;
-            *) echo 'Unsupported Node.js architecture' >&2; exit 1 ;;
-          esac
-          archive=$(mktemp)
-          trap 'rm -f -- "$archive"' EXIT
-          curl -fsS --retry 2 "https://nodejs.org/dist/v$version/node-v$version-linux-$arch.tar.xz" -o "$archive"
-          printf '%s  %s\n' "$sha" "$archive" | sha256sum --check
-          tar -xJf "$archive" -C /usr/local --strip-components=1 --no-same-owner
-          test "$(node --version)" = "v$version"
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: true
-      - name: Install locked dependencies
-        run: bash .deploy/setup-ci.sh
+      - uses: https://code.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e # v4
+        with:
+          name: dist
+          path: /tmp
+      - name: Take the files built and tested in Validate
+        run: tar -xf /tmp/dist.tar
       - name: Bump, tag, and publish release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
